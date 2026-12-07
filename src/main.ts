@@ -2726,6 +2726,8 @@ async function openFile(path: string, opts: { recent?: boolean } = {}) {
     return;
   }
   showDocUI();
+  // The chips belong to an empty untitled document; opening a file over one must clear them.
+  updateTemplatePicker();
   updateStatus();
   if (imported) {
     // 変換物であることと、保存すると .md になることを最初に言う。
