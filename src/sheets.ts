@@ -273,3 +273,31 @@ export function migrateOrLoadSessionData<D extends { path: string | null; name: 
     return null;
   }
 }
+
+/** True when `path` is `root` itself or lies under it (either path separator). */
+export function isUnderRoot(path: string, root: string): boolean {
+  return path === root || path.startsWith(root + '/') || path.startsWith(root + '\\');
+}
+
+/**
+ * Hand an open folder to another sheet: add `root` (and whichever of its subfolders
+ * were expanded) to that sheet's folder list. Returns false when the sheet already
+ * had the folder — nothing is duplicated, and the expanded subfolders are merged in.
+ */
+export function adoptFolderRoot(
+  sheet: { folderRoots: string[]; expandedFolders: string[] },
+  root: string,
+  expanded: string[],
+): boolean {
+  const added = !sheet.folderRoots.includes(root);
+  if (added) sheet.folderRoots.push(root);
+  for (const p of expanded) {
+    if (!sheet.expandedFolders.includes(p)) sheet.expandedFolders.push(p);
+  }
+  return added;
+}
+
+/** True when one of `roots` is `path` itself or an ancestor of it — i.e. the tree already shows it. */
+export function rootsCover(roots: string[], path: string): boolean {
+  return roots.some((r) => isUnderRoot(path, r));
+}

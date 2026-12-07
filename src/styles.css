@@ -524,6 +524,9 @@ body.sidebar-hidden #sidebar { display: none; }
 /* Specificity of the flex rule above beats the [hidden] UA display:none, so
    restore it explicitly — otherwise closing a folder leaves the header showing. */
 #sidebar .sidebar-title.folder-head[hidden] { display: none; }
+/* The header is draggable onto a sheet tab (moves the folder to that sheet). */
+#sidebar .sidebar-title.folder-head { cursor: grab; user-select: none; -webkit-user-select: none; }
+#sidebar .sidebar-title.folder-head .folder-btn { cursor: pointer; }
 .folder-head-icon { width: 13px; height: 13px; flex-shrink: 0; color: #7a8aa0; }
 .folder-head .folder-name {
   flex: 1;

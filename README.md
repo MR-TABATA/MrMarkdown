@@ -101,7 +101,7 @@ The default is one column. When checking Markdown written by an AI, one readable
 
 ### Many documents at once
 
-- **Sheets (Workspaces)**: Create, switch, and reorder multiple sheets from the bottom sheet bar. Each sheet maintains its own open documents, folder tree, and active file, allowing you to separate different projects or tasks without opening multiple windows. Supports drag-and-drop tab reordering and double-click renaming. All sheets are restored seamlessly on relaunch.
+- **Sheets (Workspaces)**: Create, switch, and reorder multiple sheets from the bottom sheet bar. Each sheet maintains its own open documents, folder tree, and active file, allowing you to separate different projects or tasks without opening multiple windows. Supports drag-and-drop tab reordering and double-click renaming. Drag a document, or an open folder's header in the sidebar, onto another sheet's tab to move it there. Dragging a subfolder opens it in that sheet as its own top-level folder (it also stays where it is, since it is part of its parent's tree). Documents already open from a folder stay in the sheet they were in. All sheets are restored seamlessly on relaunch.
 - **Open multiple files at once**: Select multiple Markdown files at once via `⌘O` or the open dialog to load them into the current sheet in one go.
 - Keep multiple documents open in a sidebar (BBEdit-style): click to switch — or `↑`/`↓` once the list has focus — close with the circled × (`⌘W`), toggle the sidebar with `⌘1`; the open set is restored on next launch.
 - Put that list in the order you read it: drag a row, or move it with `⌘↑`/`⌘↓`. `⌘`-click and `⇧`-click select several rows, which then drag and move as one block. The order is remembered with the session.

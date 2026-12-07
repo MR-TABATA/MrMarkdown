@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  adoptFolderRoot,
+  isUnderRoot,
   migrateOrLoadSessionData,
+  rootsCover,
   SheetStore,
 } from './sheets';
 
@@ -270,5 +273,38 @@ describe('migrateOrLoadSessionData', () => {
     });
     const resV2Oor = migrateOrLoadSessionData<MockDoc>(v2OutOfRange, deserializer);
     expect(resV2Oor!.sheets[0].activeId).toBe('/doc.md'); // falls back to docs[0].path
+  });
+});
+
+describe('moving an open folder to another sheet', () => {
+  it('isUnderRoot matches the root itself and paths below it, not siblings that share a prefix', () => {
+    expect(isUnderRoot('/work/notes', '/work/notes')).toBe(true);
+    expect(isUnderRoot('/work/notes/a/b', '/work/notes')).toBe(true);
+    expect(isUnderRoot('C:\\work\\notes\\a', 'C:\\work\\notes')).toBe(true);
+    expect(isUnderRoot('/work/notes-old', '/work/notes')).toBe(false);
+    expect(isUnderRoot('/work', '/work/notes')).toBe(false);
+  });
+
+  it('adds the folder and its expanded subfolders to the destination sheet', () => {
+    const dest = { folderRoots: ['/other'], expandedFolders: [] as string[] };
+    const added = adoptFolderRoot(dest, '/work/notes', ['/work/notes/a', '/work/notes/a/b']);
+    expect(added).toBe(true);
+    expect(dest.folderRoots).toEqual(['/other', '/work/notes']);
+    expect(dest.expandedFolders).toEqual(['/work/notes/a', '/work/notes/a/b']);
+  });
+
+  it('does not duplicate a folder the destination already has, but merges the expanded subfolders', () => {
+    const dest = { folderRoots: ['/work/notes'], expandedFolders: ['/work/notes/a'] };
+    const added = adoptFolderRoot(dest, '/work/notes', ['/work/notes/a', '/work/notes/c']);
+    expect(added).toBe(false);
+    expect(dest.folderRoots).toEqual(['/work/notes']);
+    expect(dest.expandedFolders).toEqual(['/work/notes/a', '/work/notes/c']);
+  });
+
+  it('rootsCover tells whether a sheet\'s tree already shows a path (as a root or under one)', () => {
+    expect(rootsCover(['/work/product', '/work/blog'], '/work/product/spec')).toBe(true);
+    expect(rootsCover(['/work/product'], '/work/product')).toBe(true);
+    expect(rootsCover(['/work/product'], '/work/product-old/spec')).toBe(false);
+    expect(rootsCover([], '/work/product/spec')).toBe(false);
   });
 });

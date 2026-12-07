@@ -33,6 +33,9 @@ import {
   type StoredSheet,
   type StoredSessionWithSheets,
   generateSheetId,
+  isUnderRoot,
+  adoptFolderRoot,
+  rootsCover,
 } from './sheets';
 import {
   docTemplate,
@@ -483,6 +486,15 @@ const selected = new Set<Doc>();
 let selAnchor: Doc | null = null;
 // Timestamp of the last row-reorder, so the native drag-drop handler can ignore
 // the phantom file-drop WKWebView fires right after an in-app row drag.
+// A drag of an open folder's header (towards a sheet tab, to move it to that sheet).
+let folderDragState: { root: string; name: string; startX: number; startY: number; moved: boolean } | null = null;
+// The last plain click on a sheet tab. Two within DOUBLE_CLICK_MS on the same tab rename it.
+// (A native `dblclick` can't be used: the tab captures the pointer for dragging, which
+// retargets the click, and the first click of a switch re-renders the bar under it.)
+let lastFolderDragAt = 0;
+let lastSheetTabClick: { id: string; at: number } | null = null;
+let pendingSheetSwitch: Promise<void> | null = null;
+const DOUBLE_CLICK_MS = 500;
 let lastReorderAt = 0;
 let active: Doc | null = null;
 let isEditing = false;
@@ -1296,6 +1308,43 @@ async function setFolderRootsForSheet(roots: string[], expanded: string[] = []) 
   }
 }
 
+// Swap a sheet tab's name for a text field; Enter/blur commits, Escape cancels.
+function startSheetRename(sheetId: string) {
+  const sheet = sheetStore.sheets.find((s) => s.id === sheetId);
+  const tab = sheetTabs?.querySelector<HTMLElement>(`.sheet-tab[data-sheet-id="${sheetId}"]`);
+  const nameSpan = tab?.querySelector<HTMLElement>('.sheet-tab-name');
+  if (!sheet || !tab || !nameSpan) return;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'sheet-tab-input';
+  input.value = sheet.name;
+  tab.replaceChild(input, nameSpan);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const finish = (save: boolean) => {
+    if (done) return;
+    done = true;
+    const newName = input.value.trim();
+    if (save && newName && newName !== sheet.name) {
+      sheetStore.renameSheet(sheet.id, newName);
+      saveSession();
+    }
+    renderSheetBar();
+  };
+  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      finish(true);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      finish(false);
+    }
+  });
+}
+
 function renderSheetBar() {
   if (!sheetTabs) return;
   sheetTabs.innerHTML = '';
@@ -1313,37 +1362,7 @@ function renderSheetBar() {
     nameSpan.textContent = sheet.name;
     tab.appendChild(nameSpan);
 
-    // Double-click to rename inline
-    nameSpan.addEventListener('dblclick', (e) => {
-      e.stopPropagation();
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.className = 'sheet-tab-input';
-      input.value = sheet.name;
-      tab.replaceChild(input, nameSpan);
-      input.focus();
-      input.select();
-
-      const commit = () => {
-        const newName = input.value.trim();
-        if (newName && newName !== sheet.name) {
-          sheetStore.renameSheet(sheet.id, newName);
-          saveSession();
-        }
-        renderSheetBar();
-      };
-
-      input.addEventListener('blur', commit);
-      input.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter') {
-          ev.preventDefault();
-          commit();
-        } else if (ev.key === 'Escape') {
-          ev.preventDefault();
-          renderSheetBar();
-        }
-      });
-    });
+    // Renaming: double-click the tab (see lastSheetTabClick)
 
     // Close button (only when more than 1 sheet exists)
     if (sheetStore.sheets.length > 1) {
@@ -1396,6 +1415,28 @@ function renderSheetBar() {
 
     sheetTabs.appendChild(tab);
   }
+}
+
+// Hand a folder from the current sheet's tree to another sheet (with its expanded subfolders).
+// - A top-level folder MOVES: it leaves this sheet's tree.
+// - A subfolder can't leave the tree it is part of, so it is OPENED in the other sheet as its own
+//   top-level folder, and stays where it is here. (If that sheet's tree already shows it, nothing is added.)
+// Documents already open from the folder stay in the current sheet either way.
+async function moveFolderToSheet(root: string, toSheetId: string, tabEl?: HTMLElement) {
+  const toSheet = sheetStore.sheets.find((s) => s.id === toSheetId);
+  if (!toSheet || toSheetId === sheetStore.activeSheetId) return;
+  const isTopLevel = folderRoots.includes(root);
+  const expanded = [...expandedFolders].filter((p) => isUnderRoot(p, root));
+  if (isTopLevel) {
+    adoptFolderRoot(toSheet, root, expanded);
+    await closeFolder(root); // out of this sheet's tree (and its watch is released before the next sheet watches it)
+  } else if (!rootsCover(toSheet.folderRoots, root)) {
+    adoptFolderRoot(toSheet, root, expanded);
+  }
+  tabEl?.classList.add('flash');
+  setTimeout(() => tabEl?.classList.remove('flash'), 300);
+  await switchSheet(toSheetId); // like moving a document: follow it to the destination
+  scheduleSessionSave();
 }
 
 async function switchSheet(sheetId: string, opts: { force?: boolean; skipSyncCur?: boolean } = {}) {
@@ -1635,18 +1676,18 @@ function showDragGhost(moving: Doc[], x: number, y: number) {
   document.body.style.cursor = 'grabbing';
 }
 
-function showSheetDragGhost(name: string, x: number, y: number) {
+function showSheetDragGhost(name: string, x: number, y: number, kind: 'sheet' | 'folder' = 'sheet') {
   if (!dragGhostEl) {
     dragGhostEl = document.createElement('div');
     dragGhostEl.className = 'drag-ghost';
     document.body.appendChild(dragGhostEl);
   }
+  const icon =
+    kind === 'folder'
+      ? '<path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>'
+      : '<rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="9" y1="21" x2="9" y2="9"></line>';
   dragGhostEl.innerHTML = `
-    <svg class="drag-ghost-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-      <line x1="3" y1="9" x2="21" y2="9"></line>
-      <line x1="9" y1="21" x2="9" y2="9"></line>
-    </svg>
+    <svg class="drag-ghost-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg>
     <span class="drag-ghost-title"></span>
   `;
   dragGhostEl.querySelector<HTMLElement>('.drag-ghost-title')!.textContent = name;
@@ -1682,6 +1723,7 @@ function cancelDrag() {
     dragState = null;
   }
   sheetTabDragState = null;
+  folderDragState = null;
 }
 
 // Window blur or pointer cancel immediately purges any stray drag state.
@@ -1718,6 +1760,25 @@ document.addEventListener('pointermove', (e) => {
       overTab.classList.toggle('drop-after', after);
       overTab.classList.toggle('drop-before', !after);
     }
+    return;
+  }
+
+  // 1b. Dragging an open folder towards a sheet tab
+  if (folderDragState) {
+    if (e.buttons === 0) {
+      cancelDrag();
+      return;
+    }
+    if (!folderDragState.moved) {
+      if (Math.hypot(e.clientX - folderDragState.startX, e.clientY - folderDragState.startY) < 4) return;
+      folderDragState.moved = true;
+      showSheetDragGhost(folderDragState.name, e.clientX, e.clientY, 'folder');
+    } else {
+      updateDragGhost(e.clientX, e.clientY);
+    }
+    clearDropMarks();
+    const overTab = sheetTabUnder(e.clientX, e.clientY);
+    if (overTab && overTab.dataset.sheetId !== sheetStore.activeSheetId) overTab.classList.add('drag-over');
     return;
   }
 
@@ -1787,10 +1848,38 @@ document.addEventListener('pointerup', async (e) => {
         }
       }
     } else {
+      // Two plain clicks on the same tab in a row -> rename it
+      const now = Date.now();
+      if (lastSheetTabClick && lastSheetTabClick.id === st.sheetId && now - lastSheetTabClick.at < DOUBLE_CLICK_MS) {
+        lastSheetTabClick = null;
+        if (pendingSheetSwitch) await pendingSheetSwitch; // the bar is re-rendered when a switch ends
+        startSheetRename(st.sheetId);
+        return;
+      }
+      lastSheetTabClick = { id: st.sheetId, at: now };
       // Plain click on tab -> switch sheet
       if (st.sheetId !== sheetStore.activeSheetId) {
-        void switchSheet(st.sheetId);
+        const p: Promise<void> = switchSheet(st.sheetId).finally(() => {
+          if (pendingSheetSwitch === p) pendingSheetSwitch = null;
+        });
+        pendingSheetSwitch = p;
       }
+    }
+    return;
+  }
+
+  // 1b. An open folder dropped on a sheet tab -> move it to that sheet
+  if (folderDragState) {
+    const fs = folderDragState;
+    folderDragState = null;
+    hideDragGhost();
+    const overTab = sheetTabUnder(e.clientX, e.clientY);
+    clearDropMarks();
+    if (!fs.moved) return;
+    lastFolderDragAt = Date.now();
+    window.getSelection()?.removeAllRanges();
+    if (overTab?.dataset.sheetId && overTab.dataset.sheetId !== sheetStore.activeSheetId) {
+      await moveFolderToSheet(fs.root, overTab.dataset.sheetId, overTab);
     }
     return;
   }
@@ -2050,11 +2139,11 @@ async function refreshFolderTree(reveal?: string) {
   saveFolderState();
 }
 
-function closeFolder(root: string) {
+async function closeFolder(root: string) {
   const i = folderRoots.indexOf(root);
   if (i < 0) return;
   folderRoots.splice(i, 1);
-  invoke('unwatch_folder', { path: root }).catch((err) => {
+  const unwatched = invoke('unwatch_folder', { path: root }).catch((err) => {
     console.error('Failed to unwatch folder:', err);
   });
   // Forget what was cached/expanded under it — unless another open folder still
@@ -2067,6 +2156,7 @@ function closeFolder(root: string) {
   }
   renderTree();
   saveFolderState();
+  await unwatched; // a caller that re-opens the folder elsewhere waits for this, so the unwatch can't land after its watch
 }
 
 async function toggleFolder(path: string) {
@@ -2152,6 +2242,12 @@ function appendRootHeader(root: string) {
   const closeBtn = li.querySelector('.folder-close') as HTMLButtonElement;
   closeBtn.title = t('folderClose');
   closeBtn.addEventListener('click', () => closeFolder(root));
+  // Drag the header onto another sheet's tab to move the folder to that sheet.
+  li.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement)?.closest('.folder-btn')) return;
+    folderDragState = { root, name: basename(root), startX: e.clientX, startY: e.clientY, moved: false };
+  });
   folderTree.appendChild(li);
 }
 
@@ -2184,7 +2280,16 @@ function appendTreeRows(entry: TreeEntry, depth: number) {
     if (expandedFolders.has(entry.path)) li.classList.add('expanded');
     li.innerHTML = `${TREE_CHEVRON}${TREE_FOLDER}${label}<button type="button" class="tree-copy-btn">${TREE_COPY_ICON}</button>`;
     li.querySelector('.tree-name')!.textContent = entry.name;
-    li.addEventListener('click', () => toggleFolder(entry.path));
+    li.addEventListener('click', () => {
+      if (Date.now() - lastFolderDragAt < 300) return; // the release of a drag is not a click
+      toggleFolder(entry.path);
+    });
+    // Drag a subfolder onto another sheet's tab to open it there as its own top-level folder.
+    li.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !entry.path) return;
+      if ((e.target as HTMLElement)?.closest('.tree-copy-btn')) return;
+      folderDragState = { root: entry.path, name: entry.name, startX: e.clientX, startY: e.clientY, moved: false };
+    });
     const copyBtn = li.querySelector('.tree-copy-btn') as HTMLButtonElement;
     copyBtn.title = t('folderTreeCopy');
     copyBtn.addEventListener('click', (e) => {
