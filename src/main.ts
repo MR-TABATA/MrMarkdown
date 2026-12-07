@@ -37,6 +37,7 @@ import {
   adoptFolderRoot,
   rootsCover,
 } from './sheets';
+import { UPDATE_CHECK_KEY, isSignatureError, launchCheckEnabled, shouldAnnounce } from './updates';
 import {
   docTemplate,
   fillTemplate,
@@ -3300,6 +3301,83 @@ async function noteDiskChange(doc: Doc, mtime: number) {
   doc.conflict = { content, mtime };
   if (doc === active) updateConflictBanner();
 }
+
+// ── Updates ─────────────────────────────────────────────────────────────────
+// A new version is announced in a small bar; nothing is downloaded or replaced
+// until the person presses "Update and restart". The check itself is one request
+// for a small file on GitHub (see `update_check` in lib.rs).
+const updateBar = document.getElementById('update-bar')!;
+const updateText = document.getElementById('update-text')!;
+const updateNowBtn = document.getElementById('update-now') as HTMLButtonElement;
+const updateLaterBtn = document.getElementById('update-later') as HTMLButtonElement;
+let dismissedUpdate: string | null = null;
+let announcedUpdate: string | null = null;
+let updateBusy = false;
+let updateBarTimer: number | undefined;
+
+/** Show the bar. `install` adds the "Update and restart" button; `hideAfterMs` makes a plain message go away on its own. */
+function showUpdateBar(text: string, opts: { install?: boolean; hideAfterMs?: number } = {}) {
+  window.clearTimeout(updateBarTimer);
+  updateText.textContent = text;
+  updateNowBtn.hidden = !opts.install;
+  updateNowBtn.disabled = false;
+  updateLaterBtn.disabled = false;
+  updateLaterBtn.textContent = t(opts.install ? 'updateLater' : 'updateDismiss');
+  updateBar.hidden = false;
+  if (opts.hideAfterMs) updateBarTimer = window.setTimeout(() => (updateBar.hidden = true), opts.hideAfterMs);
+}
+
+/** `manual`: asked for from the menu or settings, so every outcome is reported. At launch only a found update is, and being offline stays silent. */
+async function checkForUpdate(manual: boolean) {
+  if (updateBusy) return;
+  try {
+    const info = await invoke<{ version: string; current: string } | null>('update_check');
+    if (info) {
+      announcedUpdate = info.version;
+      if (manual || shouldAnnounce(info.version, dismissedUpdate)) {
+        showUpdateBar(t('updateAvailable', { version: info.version, current: info.current }), { install: true });
+      }
+    } else if (manual) {
+      showUpdateBar(t('updateUpToDate'), { hideAfterMs: 4000 });
+    }
+  } catch (e) {
+    if (manual) showUpdateBar(t('updateCheckFailed', { e: String(e) }), { hideAfterMs: 8000 });
+  }
+}
+
+async function installUpdate() {
+  if (updateBusy) return;
+  updateBusy = true;
+  updateNowBtn.disabled = true;
+  updateLaterBtn.disabled = true;
+  updateText.textContent = t('updateDownloading');
+  // The relaunch replaces the process, so write the session (unsaved drafts included) first.
+  saveSession();
+  try {
+    await invoke('update_install');
+  } catch (e) {
+    updateBusy = false;
+    const msg = String(e);
+    showUpdateBar(isSignatureError(msg) ? t('updateSignatureFailed') : t('updateFailed', { e: msg }), { install: true });
+  }
+}
+
+updateNowBtn.addEventListener('click', () => void installUpdate());
+updateLaterBtn.addEventListener('click', () => {
+  if (updateBusy) return;
+  dismissedUpdate = announcedUpdate;
+  updateBar.hidden = true;
+});
+
+const updateOnLaunch = document.getElementById('update-on-launch') as HTMLInputElement;
+updateOnLaunch.checked = launchCheckEnabled(localStorage.getItem(UPDATE_CHECK_KEY));
+updateOnLaunch.addEventListener('change', () => {
+  localStorage.setItem(UPDATE_CHECK_KEY, updateOnLaunch.checked ? '1' : '0');
+});
+document.getElementById('update-check-now')!.addEventListener('click', () => {
+  settingsOverlay.hidden = true;
+  void checkForUpdate(true);
+});
 
 function updateConflictBanner() {
   conflictBar.hidden = !active?.conflict;
@@ -6785,6 +6863,7 @@ listen<string>('menu', (e) => {
     case 'reading': if (active) toggleReading(); break;
     case 'stats': toggleStats(); break;
     case 'settings': openSettings(); break;
+    case 'update': void checkForUpdate(true); break;
     case 'shortcuts': openShortcuts(); break;
   }
 });
@@ -6795,6 +6874,10 @@ restoreSession().then(() => {
   invoke<string | null>('get_pending_file').then((path) => {
     if (path) openFile(path);
   });
+  // A dev build is not an installed app, so it neither checks nor offers to replace itself.
+  if (!import.meta.env.DEV && launchCheckEnabled(localStorage.getItem(UPDATE_CHECK_KEY))) {
+    window.setTimeout(() => void checkForUpdate(false), 3000);
+  }
 });
 
 // Populate the recent-files list shown in the empty state.

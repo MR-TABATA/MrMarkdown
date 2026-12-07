@@ -126,6 +126,15 @@ Download the macOS build (Apple Silicon / Intel, macOS 10.15+) from the [Release
 
 The binaries are signed and notarized with an Apple Developer ID, so they open normally once downloaded.
 
+### Updates
+
+From 1.24.0 the app can update itself. A few seconds after launch it checks whether a newer version exists and, if so, says so in a small bar — it never downloads or replaces anything until you press **Update and restart**. Unsaved edits are restored after the restart. You can also check from the app menu (**Check for Updates…**).
+
+- **What it contacts:** one small file, `latest.json`, on GitHub (`github.com`). The app sends no document content and no identifier; as with any web request, GitHub sees your IP address.
+- **Turn it off:** Settings → Updates → "Check for updates at launch". The menu item keeps working when you ask.
+- **Verified before installing:** each update is signed, and the app checks the signature against a public key built into it. A file that does not match is rejected and nothing is replaced.
+- Versions before 1.24.0 have no updater: download 1.24.0 once from [Releases](https://github.com/MR-TABATA/MrMarkdown/releases), and later versions arrive in the app.
+
 ## Development
 
 ```bash

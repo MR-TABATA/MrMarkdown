@@ -109,6 +109,11 @@
     <div class="pane-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical"></div>
     <div class="main-stage">
       <div class="content-area">
+      <div id="update-bar" hidden role="status">
+        <span class="update-text" id="update-text"></span>
+        <button id="update-now" class="conflict-btn primary" data-i18n="updateNow">更新して再起動</button>
+        <button id="update-later" class="conflict-btn" data-i18n="updateLater">あとで</button>
+      </div>
       <div id="conflict-bar" hidden>
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
           <path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
@@ -247,6 +252,7 @@
           <button class="settings-nav-item" data-tab="docheader" role="tab" data-i18n="navDocHeader">文書ヘッダー</button>
           <button class="settings-nav-item" data-tab="templates" role="tab" data-i18n="navTemplates">テンプレート</button>
           <button class="settings-nav-item" data-tab="lang" role="tab" data-i18n="navLang">言語</button>
+          <button class="settings-nav-item" data-tab="updates" role="tab" data-i18n="navUpdates">更新</button>
           <button class="settings-nav-item" data-tab="licenses" role="tab" data-i18n="navLicenses">ライセンス</button>
         </nav>
         <div class="settings-content">
@@ -293,6 +299,12 @@
           <section class="settings-pane" data-pane="lang" role="tabpanel">
             <div class="settings-section-title" data-i18n="langSection">言語</div>
             <div id="lang-options"></div>
+          </section>
+          <section class="settings-pane" data-pane="updates" role="tabpanel">
+            <div class="settings-section-title" data-i18n="updatesSection">更新</div>
+            <label class="settings-check"><input type="checkbox" id="update-on-launch"> <span data-i18n="updateOnLaunch">起動時に更新を確認する</span></label>
+            <p class="settings-note" data-i18n="updatesNote">確認すると、GitHub（github.com）に、最新の版を知らせるファイルを 1 つ取りに行きます。</p>
+            <button id="update-check-now" type="button" class="link-btn" data-i18n="updateCheckNow">今すぐ確認</button>
           </section>
           <section class="settings-pane" data-pane="licenses" role="tabpanel">
             <div class="settings-section-title" data-i18n="licensesSection">ライセンス</div>

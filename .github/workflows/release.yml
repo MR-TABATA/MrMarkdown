@@ -127,6 +127,10 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_PATH: ${{ env.APPLE_API_KEY_PATH }}
+          # The in-app updater only installs what this key signed (createUpdaterArtifacts
+          # in tauri.conf.json makes the build produce the .sig next to the tarball).
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           args: ${{ matrix.args }}
 
@@ -173,6 +177,8 @@ jobs:
           # first and we ship one tarball of unknown architecture. Name it here.
           for tgz in src-tauri/target/*/release/bundle/macos/*.app.tar.gz; do
             cp "$tgz" "$staged/MrMarkdown_${{ matrix.arch }}.app.tar.gz"
+            # Its signature goes up under the matching name; latest.json is built from it.
+            cp "$tgz.sig" "$staged/MrMarkdown_${{ matrix.arch }}.app.tar.gz.sig"
           done
           gh release upload "${GITHUB_REF_NAME}" "$staged"/* --clobber
 
@@ -230,6 +236,24 @@ jobs:
           fi
 
           gh release edit "$tag" --notes-file body.md
+
+      # The feed the in-app updater reads (https://github.com/<repo>/releases/latest/download/latest.json).
+      # It is uploaded while the release is still a draft, so it goes live in the same
+      # moment the release is published. A missing signature fails the job here, before
+      # anyone publishes a release the app could not update to.
+      - name: Build and upload latest.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          mkdir -p sigs
+          gh release download "$tag" --pattern '*.sig' --dir sigs
+          notes=".github/release-notes/${tag}.md"
+          [ -f "$notes" ] || : > "$notes"
+          node scripts/make-latest-json.mjs "$tag" "$GITHUB_REPOSITORY" "$notes" sigs > latest.json
+          cat latest.json
+          gh release upload "$tag" latest.json --clobber
 
       - name: Keep release as draft for manual review
         run: echo "All assets uploaded to draft release ${{ needs.create-release.outputs.release_id }}. Review and publish manually."

@@ -281,6 +281,10 @@ declare global {
     __emit?: (event: string, payload: unknown) => void;
     /** What the next file dialog should return — a browser has none. */
     __pick?: string[];
+    /** What `update_check` should answer: a newer version, or null for "up to date". An Error makes it fail. */
+    __update?: { version: string; current: string } | null | Error;
+    /** Set when the app asked to install the update (the real one would then restart). */
+    __updateInstalled?: boolean;
   }
 }
 

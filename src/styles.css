@@ -1850,6 +1850,21 @@ body.has-doc #output { display: block; }
   font-size: 12.5px;
 }
 #conflict-bar[hidden] { display: none; }
+/* A new version is out. Calm, not an alarm: it uses the accent, never the warning colour. */
+#update-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--mrd-accent) 12%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--mrd-accent) 32%, transparent);
+  color: var(--mrd-text);
+  font-size: 12.5px;
+}
+#update-bar[hidden], #update-bar [hidden] { display: none; }
+#update-bar .update-text { flex: 1; }
+#update-bar button:disabled { opacity: 0.5; cursor: default; }
+.settings-check { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 4px 0 8px; cursor: pointer; }
 #conflict-bar > svg { flex-shrink: 0; color: var(--mrd-hit-current); }
 #conflict-bar .conflict-text { flex: 1; }
 .conflict-btn { padding: 4px 10px; font-size: 12px; }

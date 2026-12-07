@@ -550,6 +550,7 @@ fn build_menu(app: &tauri::AppHandle, lang: &str, has_doc: bool) -> tauri::Resul
         true,
         &[
             &PredefinedMenuItem::about(app, Some(pick("MrMarkdown について", "About MrMarkdown")), Some(about_meta))?,
+            &MenuItem::with_id(app, "update", pick("アップデートを確認…", "Check for Updates…"), true, None::<&str>)?,
             &sep()?,
             &MenuItem::with_id(app, "settings", pick("設定…", "Settings…"), true, Some("CmdOrCtrl+,"))?,
             &sep()?,
@@ -1064,11 +1065,45 @@ fn git_refs(path: String) -> Vec<GitRef> {
     refs
 }
 
+/// What the frontend needs to announce an update.
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    version: String,
+    current: String,
+}
+
+/// Ask the release feed (GitHub) whether a newer version exists. The only thing
+/// that leaves the machine is this one request for `latest.json`; no document
+/// content and no identifier is sent. Called at launch (when the setting is on)
+/// and from the "Check for Updates…" menu item.
+#[tauri::command]
+async fn update_check(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let found = updater.check().await.map_err(|e| e.to_string())?;
+    Ok(found.map(|u| UpdateInfo { version: u.version, current: u.current_version }))
+}
+
+/// Download the update, verify its signature against the public key baked into
+/// the app, replace the app and relaunch. An update whose signature does not
+/// verify is rejected by the plugin and never installed.
+#[tauri::command]
+async fn update_install(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let updater = app.updater().map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Err("no update".into());
+    };
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    app.restart()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PendingFile::default())
         .manage(DocOpen::default())
         .manage(FolderWatcher::default())
@@ -1097,7 +1132,9 @@ pub fn run() {
             read_version,
             git_head_content,
             git_ref_content,
-            git_refs
+            git_refs,
+            update_check,
+            update_install
         ])
         .on_menu_event(|app, event| {
             // Forward our custom item ids to the frontend, which maps them to

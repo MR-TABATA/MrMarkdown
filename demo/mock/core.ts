@@ -116,6 +116,16 @@ export async function invoke<T>(cmd: string, args: any = {}): Promise<T> {
       window.__menuDocOpen = args.open;
       return r(undefined);
 
+    // The release feed is out of reach in a browser; the page decides what it answers.
+    case 'update_check': {
+      const u = window.__update ?? null;
+      if (u instanceof Error) throw u;
+      return r(u);
+    }
+    case 'update_install':
+      window.__updateInstalled = true;
+      return r(undefined);
+
     // Nothing to observe in a browser; the demo never exercises these.
     case 'apply_menu':
     case 'print_document':
