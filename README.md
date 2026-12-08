@@ -56,6 +56,7 @@ myself**, and there is no Windows code-signing certificate, so no Windows binary
 - Open and render Markdown files (`.md`, `.markdown`, `.txt`).
 - **Drop a Word document (`.docx`) too** — it opens as Markdown. The conversion happens on your machine and nothing is uploaded. What opens is an *untitled* document, so saving writes a new `.md` and never touches the original `.docx`. Images are not carried over (text, headings, lists and tables are). Feed two `.docx` files to Compare and you get the diff between two versions of a document.
 - **CSV, TSV and JSON open as tables too.** Drop one in and it becomes a Markdown table (untitled, never written back). Shift-JIS and Windows-1252 files are read without garbling and say so in a note at the top, as do unreadable rows, mismatched columns and unclosed quotes. Copied cells from Excel or Numbers? Paste, select, and press **Select → table** on the toolbar. Everything stays on your machine. Large files are capped (10,000 rows, 200 JSON columns, 50 MB).
+- **Web pages open as Markdown too.** File ▸ **Open URL…** (`⌘⇧U`) fetches the page you enter and opens it as an untitled document (never written back). A page you saved from the browser (`.html`) can be dropped in, and copied web content — or the text of "View Page Source" — is converted to Markdown when you paste (Settings ▸ Paste; `⌘⇧V` pastes as is). Headings, lists, links, code and tables are kept (header-less and multi-row-header tables are repaired); menus, footers and parts the page hides are left out, and a note at the top says what was done. Results vary by site: pages drawn by JavaScript, or laid out with `div`s instead of tables, can come out partial or messy.
 - Renders tables, code blocks, quotes, and local images (relative paths resolve against the file).
 - Syntax-highlights fenced code blocks with [highlight.js](https://highlightjs.org/) (lazy-loaded common bundle; tuned to the dark theme).
 - Renders [Mermaid](https://mermaid.js.org/) diagrams in ```` ```mermaid ```` code blocks (lazy-loaded; falls back to source on syntax errors).
@@ -132,6 +133,15 @@ The binaries are signed and notarized with an Apple Developer ID, so they open n
 From 1.24.0 the app can update itself. A few seconds after launch it checks whether a newer version exists and, if so, says so in a small bar — it never downloads or replaces anything until you press **Update and restart**. Unsaved edits are restored after the restart. You can also check from the app menu (**Check for Updates…**).
 
 - **What it contacts:** one small file, `latest.json`, on GitHub (`github.com`). The app sends no document content and no identifier; as with any web request, GitHub sees your IP address.
+
+### Network
+
+The app makes two kinds of requests, and nothing else:
+
+- **The update check** above — automatic, can be turned off.
+- **Open URL…** — only when you enter a URL and press Open. It requests that page (and follows redirects, up to 5) with no cookies and no login; the site sees your IP address and a generic browser-like User-Agent. Addresses on your own computer or private networks are refused, and images are not downloaded when converting (the preview of the opened document loads image URLs the page used, like any Markdown preview with remote images).
+
+Converting a saved page, pasted HTML, CSV, TSV and JSON happens on your machine and sends nothing. Some sites refuse automated requests (HTTP 403); then open the page in your browser and paste, or save it and open the `.html`.
 - **Turn it off:** Settings → Updates → "Check for updates at launch". The menu item keeps working when you ask.
 - **Verified before installing:** each update is signed, and the app checks the signature against a public key built into it. A file that does not match is rejected and nothing is replaced.
 - Versions before 1.24.0 have no updater: download 1.24.0 once from [Releases](https://github.com/MR-TABATA/MrMarkdown/releases), and later versions arrive in the app.
