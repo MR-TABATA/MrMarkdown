@@ -7,11 +7,14 @@ export const SUPPORTED = ['md', 'markdown', 'txt'];
  * on purpose: a converted document opens untitled and is never written back, so
  * "saving leaves the original byte-identical" stays true by construction.
  *
- * Word only. anydoc also converts xlsx, pptx and PDF, and they all *open* — but
- * only `.docx` holds headings, lists and tables as structure, so only `.docx`
- * converts without guessing (see the Rust side for what the others look like).
+ * Word, CSV, TSV and JSON. anydoc also converts xlsx, pptx and PDF, and they all
+ * *open* — but only `.docx` holds headings, lists and tables as structure, and a
+ * delimited file has exactly one structure, a table. JSON is admitted for the
+ * shapes that are a table (the Rust side refuses the rest with a reason). Those
+ * convert without guessing (see the Rust side for what the others look like, and
+ * why CSV / TSV / JSON are read by our own code rather than anydoc).
  */
-export const IMPORTABLE = ['docx'];
+export const IMPORTABLE = ['docx', 'csv', 'tsv', 'json'];
 
 function ext(path: string): string {
   return (path.split('.').pop() || '').toLowerCase();

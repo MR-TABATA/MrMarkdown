@@ -21,7 +21,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: JSON の表の列を、ファイルに書かれた順に保つ（既定は五十音・ABC 順に並べ替わる）。indexmap は既に依存にある。
+serde_json = { version = "1", features = ["preserve_order"] }
 tauri-plugin-opener = "2.5.4"
 tauri-plugin-updater = "2"
 trash = "5"
@@ -29,3 +30,6 @@ sys-locale = "0.3"
 notify = "6"
 # 文書を Markdown へ直して *読む* ためだけの依存。書き戻しには使わない。
 anydoc = "0.2.4"
+# CSV / TSV を表にして読む（src/tabular.rs）。どちらも anydoc 経由で既に入っている版（Cargo.lock に新しい crate は増えない）。
+csv = "1"
+encoding_rs = "0.8"

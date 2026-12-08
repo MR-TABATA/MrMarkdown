@@ -95,6 +95,8 @@ import {
   wrapLines,
   dedentLines,
   decodeText,
+  tableSource,
+  replaceIfUnchanged,
   type WbsOptions,
   type Sel,
 } from './editor-ops';
@@ -2679,7 +2681,7 @@ async function openFile(path: string, opts: { recent?: boolean } = {}) {
   let content: string;
   try {
     content = imported
-      ? await invoke<string>('convert_file', { path })
+      ? await invoke<string>('convert_file', { path, lang: getLang() })
       : await invoke<string>('read_file', { path });
   } catch (e) {
     statusbar.hidden = false;
@@ -2689,7 +2691,11 @@ async function openFile(path: string, opts: { recent?: boolean } = {}) {
     // 変換は通ったのに中身が空、を「開けませんでした」と混ぜない。
     statusPath.textContent = reason.includes('empty-conversion')
       ? t('importEmpty')
-      : t('openFailed', { e: reason });
+      : reason.includes('not-a-table')
+        ? t('importNotTable')
+        : reason.includes('too-large')
+          ? t('importTooLarge')
+          : t('openFailed', { e: reason });
     return;
   }
   const mtime = imported ? 0 : await invoke<number>('file_mtime', { path }).catch(() => 0);
@@ -3679,7 +3685,7 @@ interface FmtAction {
   id: string;
   titleKey: 'fmtBold' | 'fmtItalic' | 'fmtStrike' | 'fmtCode' | 'fmtLink' | 'fmtImage'
     | 'fmtHeading' | 'fmtList' | 'fmtOrdered' | 'fmtChecklist' | 'fmtQuote'
-    | 'fmtCodeblock' | 'fmtTable' | 'fmtHr' | 'fmtListToTable' | 'fmtTableToGantt'
+    | 'fmtCodeblock' | 'fmtTable' | 'fmtTextToTable' | 'fmtHr' | 'fmtListToTable' | 'fmtTableToGantt'
     | 'fmtTaskListToWbs' | 'fmtAddColumn' | 'fmtDeleteColumn' | 'fmtCycleAlign' | 'fmtAlignColumns'
     | 'fmtWbs' | 'fmtCase' | 'fmtSortText' | 'fmtSortNumber' | 'fmtSortLength'
     | 'fmtJoin' | 'fmtSplit' | 'fmtWrap' | 'fmtDedent' | 'fmtDecode';
@@ -3733,6 +3739,13 @@ const FMT_ACTIONS: FmtAction[] = [
   { id: 'table', titleKey: 'fmtTable', group: 'block',
     svg: ICON('<rect x="3" y="3" width="18" height="18" rx="1"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/>'),
     run: (s) => insertTable(s) },
+  // The conversion itself is Rust (the same one that opens a CSV), so it is async
+  // and `run` — a pure Sel → Sel — cannot do it. It is driven by
+  // `selectionToTable` (see the click handler); `run` stays null so no menu ever
+  // offers it as a line transform.
+  { id: 'text-to-table', titleKey: 'fmtTextToTable', group: 'block',
+    svg: ICON('<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="16" y2="16"/><line x1="12" y1="10" x2="12" y2="19"/>'),
+    run: () => null },
   { id: 'hr', titleKey: 'fmtHr', group: 'block',
     svg: ICON('<line x1="3" y1="12" x2="21" y2="12"/>'),
     run: (s) => insertHr(s) },
@@ -3793,7 +3806,7 @@ const FMT_ACTIONS: FmtAction[] = [
     run: (s) => decodeText(s) },
 ];
 const FMT_BY_ID = new Map(FMT_ACTIONS.map((a) => [a.id, a]));
-const FMT_DEFAULT = ['heading', 'bold', 'italic', 'code', 'list', 'quote', 'link'];
+const FMT_DEFAULT = ['heading', 'bold', 'italic', 'code', 'list', 'quote', 'text-to-table', 'link'];
 const groupLabel = (g: FmtAction['group']) =>
   t(g === 'inline' ? 'groupInline' : g === 'convert' ? 'groupConvert'
     : g === 'text' ? 'groupText' : 'groupBlock');
@@ -3937,6 +3950,46 @@ function applyFmt(id: string, prepare?: (s: Sel) => Sel) {
   renderSource(active.workingText, active.path ?? '');
 }
 
+// 「選択を表に」: ⌘V で貼ったタブ区切り・CSV のテキストを、選んで（選ばなければカーソルの
+// あるブロックを）表にする。クリップボードは読まない（権限も確認も要らない）。変換は
+// CSV を開くときと同じ Rust。表にできない内容は何も変えず、理由を状態行に出す
+// （文章を黙って壊さない）。`⌘Z` で戻せる（replaceEditorText）。
+async function selectionToTable() {
+  if (!active) return;
+  if (!isEditing) setEditing(true);
+  const sel: Sel = { text: editor.value, start: editor.selectionStart, end: editor.selectionEnd };
+  const src = tableSource(sel);
+  if (!src) {
+    statusbar.hidden = false;
+    statusPath.textContent = t('textToTableNone');
+    return;
+  }
+  let markdown: string;
+  try {
+    markdown = await invoke<string>('table_from_text', { text: src.text, lang: getLang() });
+  } catch (e) {
+    statusbar.hidden = false;
+    statusPath.textContent = String(e).includes('already-a-table') ? t('textToTableAlready') : t('textToTableNone');
+    return;
+  }
+  // 変換を待つあいだに編集が進んだら、古い位置へ書き戻さない（replaceIfUnchanged が null を返す）。
+  const after = replaceIfUnchanged(editor.value, sel, src.from, src.to, markdown);
+  if (!after) {
+    statusbar.hidden = false;
+    statusPath.textContent = t('textToTableChanged');
+    return;
+  }
+  replaceEditorText(after.text, after.start, after.end);
+  active.workingText = editor.value;
+  updateStatus();
+  if (isDirty(active) !== lastActiveDirty) {
+    lastActiveDirty = isDirty(active);
+    renderSidebar();
+  }
+  scheduleSessionSave();
+  renderSource(active.workingText, active.path ?? '');
+}
+
 formatBar.addEventListener('click', (e) => {
   const target = e.target as HTMLElement;
   const caret = target.closest('.format-caret') as HTMLElement | null;
@@ -3950,6 +4003,10 @@ formatBar.addEventListener('click', (e) => {
   const kind = btn?.dataset.fmt;
   if (!kind) return;
   if (btn.closest('.table-fmt-menu')) closeTableMenu();
+  if (kind === 'text-to-table') {
+    void selectionToTable();
+    return;
+  }
   applyFmt(kind);
 });
 // Any click outside the table dropdown dismisses it, same as the search menu.
@@ -5547,7 +5604,7 @@ async function openCompare() {
   }
 
   const readOrConvert = (path: string) =>
-    invoke<string>(isImportable(path) ? 'convert_file' : 'read_file', { path }).catch(() => null);
+    invoke<string>(isImportable(path) ? 'convert_file' : 'read_file', isImportable(path) ? { path, lang: getLang() } : { path }).catch(() => null);
   const [textA, textB] = await Promise.all([readOrConvert(a), readOrConvert(b)]);
   if (textA === null || textB === null) {
     await confirmDialog(t('historyReadFailed'), { title: t('compareTitle'), kind: 'warning' });
@@ -6865,6 +6922,12 @@ listen<string>('menu', (e) => {
     case 'settings': openSettings(); break;
     case 'update': void checkForUpdate(true); break;
     case 'shortcuts': openShortcuts(); break;
+    case 'select_all':
+      // In the editor: the whole document (see EditorSurface.selectAllText). Anywhere else
+      // (a search field, the preview): what the native menu item always did.
+      if (isEditing && editor.focused) editor.selectAllText();
+      else document.execCommand('selectAll');
+      break;
   }
 });
 

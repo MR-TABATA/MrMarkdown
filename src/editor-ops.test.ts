@@ -6,6 +6,9 @@ import {
   insertImage,
   insertFence,
   insertTable,
+  tableSource,
+  replaceSpan,
+  replaceIfUnchanged,
   insertHr,
   listContinue,
   listIndent,
@@ -596,5 +599,53 @@ describe('decodeText', () => {
   });
   it('returns null when there is nothing encoded', () => {
     expect(decodeText(whole('plain text'))).toBeNull();
+  });
+});
+
+describe('tableSource / replaceSpan', () => {
+  it('reads the whole lines a selection touches', () => {
+    const text = 'intro\n\na\tb\n1\t2\n\noutro';
+    const start = text.indexOf('a\tb') + 1; // mid-line
+    const end = text.indexOf('1\t2') + 1;
+    expect(tableSource({ text, start, end })).toEqual({ from: 7, to: 14, text: 'a\tb\n1\t2' });
+  });
+
+  it('with no selection reads the block the caret ends — right after a paste', () => {
+    const text = 'intro\n\na\tb\n1\t2';
+    const caret = text.length;
+    expect(tableSource({ text, start: caret, end: caret })?.text).toBe('a\tb\n1\t2');
+  });
+
+  it('is null when there is only whitespace', () => {
+    expect(tableSource({ text: '\n\n', start: 1, end: 1 })).toBeNull();
+    expect(tableSource({ text: '', start: 0, end: 0 })).toBeNull();
+  });
+
+  it('replaces the span with the table and puts the caret after it', () => {
+    const text = 'intro\n\na\tb\n1\t2\n\noutro';
+    const src = tableSource({ text, start: 10, end: 10 })!;
+    const r = replaceSpan({ text, start: 10, end: 10 }, src.from, src.to, '| a | b |\n| --- | --- |\n| 1 | 2 |\n');
+    expect(r.text).toBe('intro\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\noutro');
+    expect(r.text.slice(0, r.start).endsWith('| 1 | 2 |')).toBe(true);
+    expect(r.end).toBe(r.start);
+  });
+});
+
+describe('replaceIfUnchanged', () => {
+  const T = '| a | b |\n| --- | --- |\n| 1 | 2 |\n';
+
+  it('inserts when the document is still what the conversion started from', () => {
+    const text = 'a\tb\n1\t2';
+    const src = tableSource({ text, start: text.length, end: text.length })!;
+    const r = replaceIfUnchanged(text, { text, start: text.length, end: text.length }, src.from, src.to, T);
+    expect(r?.text).toBe('| a | b |\n| --- | --- |\n| 1 | 2 |');
+  });
+
+  it('inserts nothing when the person typed while the conversion ran', () => {
+    const text = 'a\tb\n1\t2';
+    const src = tableSource({ text, start: text.length, end: text.length })!;
+    // 変換のあいだに、末尾へ 1 文字足された。古い位置へ書くと、その文字が消える。
+    const typed = text + 'x';
+    expect(replaceIfUnchanged(typed, { text, start: text.length, end: text.length }, src.from, src.to, T)).toBeNull();
   });
 });

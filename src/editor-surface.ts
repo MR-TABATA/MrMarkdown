@@ -21,7 +21,7 @@ import {
   highlightActiveLine,
 } from '@codemirror/view';
 import { EditorState, StateEffect, StateField, Prec, type Extension } from '@codemirror/state';
-import { history, historyKeymap, undo, redo } from '@codemirror/commands';
+import { history, historyKeymap, undo, redo, selectAll } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { syntaxTree } from '@codemirror/language';
 import { findTables, inlineSegments, type TableBlock, type Cell } from './table';
@@ -475,6 +475,15 @@ export class EditorSurface {
 
   focus() {
     this.view.focus();
+  }
+
+  /**
+   * Select the whole document. The native select-all only reaches what the WebView has
+   * drawn, and CodeMirror draws only the lines in view, so ⌘A used to select a screenful.
+   */
+  selectAllText() {
+    this.view.focus();
+    selectAll(this.view);
   }
 
   /** Is the caret in the editor? (⌘⌫ and ⌘↑/↓ mean different things there.) */

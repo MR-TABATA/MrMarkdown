@@ -32,6 +32,16 @@ describe('isImportable', () => {
     expect(isImportable('notes.txt')).toBe(false);
     expect(isImportable('')).toBe(false);
   });
+  it('treats CSV, TSV and JSON as importable, whatever the case', () => {
+    // Rust's IMPORTABLE_EXTENSIONS has them too; if only one side did, drop and "open" would
+    // disagree and the file would read as broken.
+    expect(isImportable('a.csv')).toBe(true);
+    expect(isImportable('a.TSV')).toBe(true);
+    expect(isImportable('/x/y/data.json')).toBe(true);
+    expect(isImportable('a.jsonl')).toBe(false);
+    expect(isImportable('a.xlsx')).toBe(false);
+    for (const e of ['csv', 'tsv', 'json']) expect(IMPORTABLE).toContain(e);
+  });
   it('never overlaps SUPPORTED', () => {
     // The invariant behind "saving leaves the original byte-identical": a
     // converted document can never reach save_file, because that guard only

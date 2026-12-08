@@ -1,3 +1,6 @@
+mod jsontable;
+mod tabular;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -25,7 +28,26 @@ const ALLOWED_EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
 /// Only `.docx` carries paragraphs, headings, lists and tables as structure, so
 /// only `.docx` converts without guessing. Listing a format that opens into
 /// something you would not read costs more trust than it earns.
-const IMPORTABLE_EXTENSIONS: [&str; 1] = ["docx"];
+///
+/// **`.csv` / `.tsv` joined it (2026-12-08)** — a table is the one structure they
+/// have, and nothing needs guessing. They do *not* go through anydoc: its CSV path
+/// reads anything that is not UTF-8 as Windows-1252 (a Shift-JIS file from a
+/// Japanese Excel comes out as other characters, with no error), drops unreadable
+/// rows silently, and loses the header when the column counts are ragged. See
+/// `tabular.rs`.
+///
+/// **`.json` too**, but only the shapes that are a table (an array of objects, a
+/// single object as key/value, an array of plain values); anything else is refused
+/// with a reason rather than opened as something you would not read. See
+/// `jsontable.rs`.
+const IMPORTABLE_EXTENSIONS: [&str; 4] = ["docx", "csv", "tsv", "json"];
+
+/// 表の形式（CSV・TSV・JSON）を開くときのファイルサイズの上限。ファイル全体を文字列にして、全行を
+/// セルの文字列にするので、数百 MB のファイルは、メモリを食って画面が止まる。超えたら、開かずに理由を出す。
+const MAX_TABLE_BYTES: u64 = 50 * 1024 * 1024;
+
+/// 上限を超えたファイル（`MAX_TABLE_BYTES`）を断るときの理由。画面が文言に直す。
+const TOO_LARGE: &str = "too-large";
 
 /// A conversion that reported success but produced nothing. Belt and braces —
 /// anydoc reports a real error for the cases we have seen (below), but an empty
@@ -149,15 +171,41 @@ fn is_importable(path: &str) -> bool {
 /// Convert a document to Markdown for reading. The caller opens the result as an
 /// *untitled* document, so it can be saved as `.md` but never over the original.
 #[tauri::command]
-fn convert_file(path: String) -> Result<String, String> {
+fn convert_file(path: String, lang: Option<String>) -> Result<String, String> {
     if !is_importable(&path) {
         return Err("Unsupported file type".to_string());
+    }
+    let ext = std::path::Path::new(&path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .unwrap_or_default();
+    // 表の形式は自前で読む（理由は IMPORTABLE_EXTENSIONS のコメント）。注記の言葉は画面の言語に合わせる。
+    if ext == "csv" || ext == "tsv" || ext == "json" {
+        let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        if size > MAX_TABLE_BYTES {
+            return Err(TOO_LARGE.to_string());
+        }
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let lang = tabular::Lang::from_code(lang.as_deref());
+        return if ext == "json" {
+            jsontable::to_markdown(&bytes, lang)
+        } else {
+            tabular::to_markdown(&bytes, ext == "tsv", lang)
+        };
     }
     let markdown = anydoc::to_markdown(&path).map_err(|e| e.to_string())?;
     if markdown.trim().is_empty() {
         return Err(EMPTY_CONVERSION.to_string());
     }
     Ok(markdown)
+}
+
+/// クリップボードのテキストを表にする（ツールバーの「貼り付けを表に」）。
+/// 表にできない内容は `not-a-table`、空は `empty-conversion` を返し、画面が理由を出す。
+#[tauri::command]
+fn table_from_text(text: String, lang: Option<String>) -> Result<String, String> {
+    tabular::from_clipboard(&text, tabular::Lang::from_code(lang.as_deref()))
 }
 
 #[tauri::command]
@@ -601,7 +649,11 @@ fn build_menu(app: &tauri::AppHandle, lang: &str, has_doc: bool) -> tauri::Resul
             &PredefinedMenuItem::cut(app, Some(pick("カット", "Cut")))?,
             &PredefinedMenuItem::copy(app, Some(pick("コピー", "Copy")))?,
             &PredefinedMenuItem::paste(app, Some(pick("ペースト", "Paste")))?,
-            &PredefinedMenuItem::select_all(app, Some(pick("すべてを選択", "Select All")))?,
+            // Not the predefined item: that one selects whatever the WebView has *drawn*, and
+            // CodeMirror draws only the lines in view — a long document came out half-selected
+            // (the "すべてを選択" of a screenful). The frontend answers `select_all` with
+            // CodeMirror's own selectAll when the editor has focus, and the native one otherwise.
+            &MenuItem::with_id(app, "select_all", pick("すべてを選択", "Select All"), true, Some("CmdOrCtrl+A"))?,
         ],
     )?;
 
@@ -1107,7 +1159,7 @@ pub fn run() {
         .manage(PendingFile::default())
         .manage(DocOpen::default())
         .manage(FolderWatcher::default())
-        .invoke_handler(tauri::generate_handler![convert_file,
+        .invoke_handler(tauri::generate_handler![convert_file, table_from_text,
             watch_folder,
             unwatch_folder,
             read_file,
@@ -1207,6 +1259,9 @@ mod tests {
     fn importable_matches_extension_case_insensitively() {
         assert!(is_importable("SPEC.DOCX"));
         assert!(is_importable("/tmp/a.docx"));
+        assert!(is_importable("DATA.CSV"));
+        assert!(is_importable("a.tsv"));
+        assert!(is_importable("a.JSON"));
         // anydoc は開けるが、**読める形にならない**ので名乗らない（定数のコメント）。
         assert!(!is_importable("a.xlsx"));
         assert!(!is_importable("a.pptx"));
@@ -1218,7 +1273,45 @@ mod tests {
     /// 変換できない形式を渡したら、変換を試みずに断る。
     #[test]
     fn convert_file_rejects_unsupported() {
-        assert!(convert_file("a.md".to_string()).is_err());
+        assert!(convert_file("a.md".to_string(), None).is_err());
+    }
+
+    /// 拡張子ごとの振り分け: `.csv` と `.tsv` は Shift-JIS でも化けず、注記が付く。`.json` は表になる。
+    /// 振り分けが壊れると、`.tsv` が未対応エラーになったり、Shift-JIS の CSV が化けたまま開いたりする。
+    #[test]
+    fn convert_file_routes_csv_tsv_and_json_to_their_own_readers() {
+        let dir = scratch("convert-route");
+        std::fs::create_dir_all(&dir).unwrap();
+        let sjis = |s: &str| encoding_rs::SHIFT_JIS.encode(s).0.into_owned();
+        let csv = dir.join("a.CSV");
+        let tsv = dir.join("a.tsv");
+        let json = dir.join("a.json");
+        std::fs::write(&csv, sjis("名前,金額\n田中,1000\n")).unwrap();
+        std::fs::write(&tsv, sjis("名前\t金額\n田中\t1000\n")).unwrap();
+        std::fs::write(&json, r#"[{"name":"田中","age":30}]"#).unwrap();
+
+        let c = convert_file(csv.to_string_lossy().into_owned(), Some("ja".into())).unwrap();
+        assert!(c.contains("| 田中 | 1000 |") && c.contains("Shift-JIS として読みました"), "{c}");
+        let t = convert_file(tsv.to_string_lossy().into_owned(), Some("ja".into())).unwrap();
+        assert!(t.contains("| 田中 | 1000 |") && t.contains("Shift-JIS として読みました"), "{t}");
+        let j = convert_file(json.to_string_lossy().into_owned(), Some("ja".into())).unwrap();
+        assert!(j.contains("| name | age |") && j.contains("| 田中 | 30 |"), "{j}");
+        // 画面の言語が英語なら、注記も英語。
+        let e = convert_file(csv.to_string_lossy().into_owned(), Some("en".into())).unwrap();
+        assert!(e.contains("Read as Shift-JIS"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 上限を超えたファイルは、読み込まずに `too-large` で断る（スパースファイルなので、実際には書かない）。
+    #[test]
+    fn convert_file_refuses_a_table_file_over_the_size_cap_without_reading_it() {
+        let dir = scratch("convert-large");
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.csv");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_TABLE_BYTES + 1).unwrap();
+        assert_eq!(convert_file(big.to_string_lossy().into_owned(), None).unwrap_err(), TOO_LARGE);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     use std::sync::atomic::AtomicUsize;

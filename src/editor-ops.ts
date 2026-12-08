@@ -348,6 +348,35 @@ const HEADINGS = ['項目', '内容', '備考'];
 const escapeCell = (text: string) => text.replace(/\|/g, '\\|');
 
 /**
+ * The text a "selection to table" conversion should read: the lines the selection
+ * touches, or — with nothing selected — the block the caret is in (a paste leaves
+ * the caret at its end, so ⌘V then the button needs no selecting). `null` when
+ * there is nothing but blank lines.
+ */
+export function tableSource(s: Sel): { from: number; to: number; text: string } | null {
+  const [from, to] = blockSpan(s);
+  const text = s.text.slice(from, to);
+  return text.trim() === '' ? null : { from, to, text };
+}
+
+/**
+ * `replaceSpan`, but only when the document is still exactly what the conversion
+ * started from. The conversion is asynchronous; if the person typed while it ran,
+ * the offsets are stale and writing at them would overwrite what they just typed.
+ * `null` means "the text changed — insert nothing".
+ */
+export function replaceIfUnchanged(current: string, s: Sel, from: number, to: number, markdown: string): Sel | null {
+  return current === s.text ? replaceSpan(s, from, to, markdown) : null;
+}
+
+/** Replace `[from, to)` (whole lines, from `tableSource`) with `markdown`; caret just after it. */
+export function replaceSpan(s: Sel, from: number, to: number, markdown: string): Sel {
+  const block = markdown.replace(/\s+$/, '');
+  const caret = from + block.length;
+  return { text: s.text.slice(0, from) + block + s.text.slice(to), start: caret, end: caret };
+}
+
+/**
  * A bullet or task list becomes a table — the "I jotted it down, now I need
  * columns" move that otherwise sends people to a spreadsheet.
  *
