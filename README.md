@@ -55,6 +55,7 @@ myself**, and there is no Windows code-signing certificate, so no Windows binary
 
 - Open and render Markdown files (`.md`, `.markdown`, `.txt`).
 - **Drop a Word document (`.docx`) too** — it opens as Markdown. The conversion happens on your machine and nothing is uploaded. What opens is an *untitled* document, so saving writes a new `.md` and never touches the original `.docx`. Images are not carried over (text, headings, lists and tables are). Feed two `.docx` files to Compare and you get the diff between two versions of a document.
+- **CSV, TSV and JSON open as tables too.** Drop one in and it becomes a Markdown table (untitled, never written back). Shift-JIS and Windows-1252 files are read without garbling and say so in a note at the top, as do unreadable rows, mismatched columns and unclosed quotes. Copied cells from Excel or Numbers? Paste, select, and press **Select → table** on the toolbar. Everything stays on your machine. Large files are capped (10,000 rows, 200 JSON columns, 50 MB).
 - Renders tables, code blocks, quotes, and local images (relative paths resolve against the file).
 - Syntax-highlights fenced code blocks with [highlight.js](https://highlightjs.org/) (lazy-loaded common bundle; tuned to the dark theme).
 - Renders [Mermaid](https://mermaid.js.org/) diagrams in ```` ```mermaid ```` code blocks (lazy-loaded; falls back to source on syntax errors).
