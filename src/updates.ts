@@ -2,6 +2,12 @@
 
 export const UPDATE_CHECK_KEY = 'mrdown.checkUpdates';
 
+/** Pasting rich HTML as Markdown is on unless turned off ('0'). */
+export const PASTE_HTML_KEY = 'mrdown.pasteHtml';
+export function pasteHtmlEnabled(raw: string | null): boolean {
+  return raw !== '0';
+}
+
 /** The launch-time check is on unless the person turned it off ('0'). */
 export function launchCheckEnabled(raw: string | null): boolean {
   return raw !== '0';

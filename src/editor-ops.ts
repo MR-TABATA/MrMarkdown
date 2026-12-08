@@ -262,6 +262,39 @@ export function linkFromPaste(s: Sel, pasted: string): Sel | null {
 }
 
 
+// --- Paste as Markdown ---------------------------------------------------
+
+/** The clipboard's HTML has structure worth keeping (headings, lists, tables, links, emphasis, images, code). */
+const STRUCTURE_RE = /<(h[1-6]|ul|ol|li|table|pre|blockquote|strong|b|em|i|img)[\s>/]|<a\s[^>]*href\s*=/i;
+
+/**
+ * Whether pasted HTML should be turned into Markdown. Text copied from an editor or a
+ * terminal arrives as HTML too, but only as styled `<span>`/`<div>` — nothing to keep,
+ * and converting it would only risk reflowing code — so those paste as the plain text
+ * they are. A web page, Word, Excel or Notes copy carries real structure.
+ */
+export function htmlWorthConverting(html: string): boolean {
+  return STRUCTURE_RE.test(html);
+}
+
+/**
+ * Put converted Markdown where the selection is, caret just after it. A single line goes
+ * in as it is. Several lines are blocks (headings, lists, tables), which need a blank line
+ * from the paragraph around them — pasted into the middle of a line they would otherwise
+ * glue onto the surrounding text and stop being blocks.
+ */
+export function insertBlock(s: Sel, md: string): Sel {
+  const before = s.text.slice(0, s.start);
+  const after = s.text.slice(s.end);
+  let ins = md;
+  if (md.includes('\n')) {
+    if (before !== '' && !before.endsWith('\n')) ins = '\n\n' + ins;
+    if (after !== '' && !after.startsWith('\n')) ins += '\n\n';
+  }
+  const caret = before.length + ins.length;
+  return { text: before + ins + after, start: caret, end: caret };
+}
+
 // --- `/` insert and conversions ---------------------------------------------
 // notes/spec-slash-insert.md. The menu is a thin popover over these: everything
 // stays `Sel → Sel` like the toolbar ops above, so what gets inserted (and what

@@ -9,6 +9,8 @@ import {
   tableSource,
   replaceSpan,
   replaceIfUnchanged,
+  htmlWorthConverting,
+  insertBlock,
   insertHr,
   listContinue,
   listIndent,
@@ -647,5 +649,65 @@ describe('replaceIfUnchanged', () => {
     // 変換のあいだに、末尾へ 1 文字足された。古い位置へ書くと、その文字が消える。
     const typed = text + 'x';
     expect(replaceIfUnchanged(typed, { text, start: text.length, end: text.length }, src.from, src.to, T)).toBeNull();
+  });
+});
+
+describe('htmlWorthConverting', () => {
+  it('converts HTML that carries structure', () => {
+    for (const html of [
+      '<h2>見出し</h2>',
+      '<ul><li>a</li></ul>',
+      '<table><tr><td>x</td></tr></table>',
+      '<p>see <a href="https://example.com">this</a></p>',
+      '<p>a <strong>b</strong></p>',
+      '<p><EM>x</EM></p>',
+      '<img src="x.png">',
+      '<pre>code</pre>',
+      '<blockquote>q</blockquote>',
+      '<meta charset="utf-8"><b style="font-weight:normal">x</b>',
+    ]) {
+      expect(htmlWorthConverting(html), html).toBe(true);
+    }
+  });
+
+  it('leaves styled plain text (editors, terminals) to paste as text', () => {
+    for (const html of [
+      '',
+      'plain',
+      '<meta charset="utf-8"><div style="font-family: Menlo"><span style="color:#fff">let x = 1;</span></div>',
+      '<p>one paragraph</p>',
+      '<span>a</span><br><span>b</span>',
+      // `<a>` without href, and tags that only start with a structural name.
+      '<a name="top">x</a>',
+      '<bdi>x</bdi><image>',
+      '<table-like>',
+    ]) {
+      expect(htmlWorthConverting(html), html).toBe(false);
+    }
+  });
+});
+
+describe('insertBlock', () => {
+  const sel = (text: string, start: number, end = start) => ({ text, start, end });
+
+  it('inserts a single line as it is', () => {
+    expect(insertBlock(sel('ab', 1), '[x](u)')).toEqual({ text: 'a[x](u)b', start: 7, end: 7 });
+  });
+
+  it('puts a block on its own lines when pasted in the middle of a line', () => {
+    const r = insertBlock(sel('前の文後の文', 3), '# 見出し\n\n本文');
+    expect(r.text).toBe('前の文\n\n# 見出し\n\n本文\n\n後の文');
+    // カーソルは、挿入した内容のすぐ後ろ（続きの文の直前）。
+    expect(r.start).toBe(r.text.indexOf('後の文'));
+  });
+
+  it('adds nothing at the start of a line, in an empty document or before a newline', () => {
+    expect(insertBlock(sel('', 0), '- a\n- b').text).toBe('- a\n- b');
+    expect(insertBlock(sel('x\n', 2), '- a\n- b').text).toBe('x\n- a\n- b');
+    expect(insertBlock(sel('x\ny', 1), '- a\n- b').text).toBe('x\n\n- a\n- b\ny');
+  });
+
+  it('replaces the selection', () => {
+    expect(insertBlock(sel('aXYb', 1, 3), 'Z').text).toBe('aZb');
   });
 });

@@ -37,7 +37,8 @@ import {
   adoptFolderRoot,
   rootsCover,
 } from './sheets';
-import { UPDATE_CHECK_KEY, isSignatureError, launchCheckEnabled, shouldAnnounce } from './updates';
+import { fetchErrorKey } from './web-import';
+import { PASTE_HTML_KEY, pasteHtmlEnabled, UPDATE_CHECK_KEY, isSignatureError, launchCheckEnabled, shouldAnnounce } from './updates';
 import {
   docTemplate,
   fillTemplate,
@@ -97,6 +98,8 @@ import {
   decodeText,
   tableSource,
   replaceIfUnchanged,
+  htmlWorthConverting,
+  insertBlock,
   type WbsOptions,
   type Sel,
 } from './editor-ops';
@@ -197,6 +200,10 @@ const replaceAllBtn = document.getElementById('replace-all')!;
 const optCaseBtn = document.getElementById('opt-case')!;
 const optWordBtn = document.getElementById('opt-word')!;
 const optRegexBtn = document.getElementById('opt-regex')!;
+const urlOverlay = document.getElementById('url-overlay') as HTMLElement;
+const urlInput = document.getElementById('url-input') as HTMLInputElement;
+const urlStatus = document.getElementById('url-status')!;
+const urlGo = document.getElementById('url-go') as HTMLButtonElement;
 const docSearchOverlay = document.getElementById('docsearch-overlay') as HTMLElement;
 const docSearchInput = document.getElementById('docsearch-input') as HTMLInputElement;
 const docSearchSummary = document.getElementById('docsearch-summary')!;
@@ -3375,6 +3382,12 @@ updateLaterBtn.addEventListener('click', () => {
   updateBar.hidden = true;
 });
 
+const pasteHtmlToggle = document.getElementById('paste-html') as HTMLInputElement;
+pasteHtmlToggle.checked = pasteHtmlEnabled(localStorage.getItem(PASTE_HTML_KEY));
+pasteHtmlToggle.addEventListener('change', () => {
+  localStorage.setItem(PASTE_HTML_KEY, pasteHtmlToggle.checked ? '1' : '0');
+});
+
 const updateOnLaunch = document.getElementById('update-on-launch') as HTMLInputElement;
 updateOnLaunch.checked = launchCheckEnabled(localStorage.getItem(UPDATE_CHECK_KEY));
 updateOnLaunch.addEventListener('change', () => {
@@ -3543,8 +3556,44 @@ async function pasteImage(file: File, docPath: string) {
   }
 }
 
-// Paste handling: an image is saved and linked; otherwise a URL pasted over a
-// selection becomes a Markdown link. Anything else pastes normally.
+// Rich HTML on the clipboard (a web page, Word, Excel, Notes) is turned into Markdown by Rust
+// (htmd, no network) and put where the caret is. If the conversion fails the plain text is
+// pasted instead, so a paste is never lost. The caret is read when the conversion finishes,
+// not when the paste started, so a few keystrokes typed meanwhile do not get overwritten.
+async function pasteHtml(html: string, plain: string) {
+  const doc = active;
+  let md: string;
+  let converted = true;
+  try {
+    md = await invoke<string>('paste_html_to_markdown', { html });
+  } catch {
+    md = plain;
+    converted = false;
+  }
+  if (!doc || active !== doc || md === '') return;
+  const s: Sel = { text: editor.value, start: editor.selectionStart, end: editor.selectionEnd };
+  const r = insertBlock(s, md);
+  replaceEditorText(r.text, r.start, r.end);
+  if (converted) {
+    statusbar.hidden = false;
+    statusPath.textContent = t('pasteConverted');
+  }
+}
+
+// ⌘⇧V pastes without converting (the usual "paste as plain text" key). Whether the web view
+// delivers a paste event for it is not something this relies on: if it does, this flag makes
+// it plain; if it does not, nothing is pasted, as before.
+let plainPasteUntil = 0;
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'v') plainPasteUntil = Date.now() + 600;
+  },
+  true
+);
+
+// Paste handling: an image is saved and linked; a URL pasted over a selection becomes a
+// Markdown link; rich HTML becomes Markdown. Anything else pastes normally.
 function onEditorPaste(e: ClipboardEvent): boolean {
   const img = [...(e.clipboardData?.items ?? [])].find(
     (it) => it.kind === 'file' && it.type.startsWith('image/')
@@ -3560,9 +3609,18 @@ function onEditorPaste(e: ClipboardEvent): boolean {
   }
   const s: Sel = { text: editor.value, start: editor.selectionStart, end: editor.selectionEnd };
   const r = linkFromPaste(s, e.clipboardData?.getData('text') ?? '');
-  if (!r) return false;
-  replaceEditorText(r.text, r.start, r.end);
-  return true;
+  if (r) {
+    replaceEditorText(r.text, r.start, r.end);
+    return true;
+  }
+  if (pasteHtmlEnabled(localStorage.getItem(PASTE_HTML_KEY)) && Date.now() > plainPasteUntil) {
+    const html = e.clipboardData?.getData('text/html') ?? '';
+    if (htmlWorthConverting(html)) {
+      void pasteHtml(html, e.clipboardData?.getData('text/plain') ?? '');
+      return true;
+    }
+  }
+  return false;
 }
 
 const editor = new EditorSurface(editorArea, {
@@ -6279,6 +6337,57 @@ function closeDocSearch() {
   docSearchOverlay.hidden = true;
 }
 
+// --- Open a web page by URL ---
+// 取りに行くのは、ここで URL を入れて「開く」を押したときだけ。取得と変換は Rust 側（webpage.rs）。
+let urlBusy = false;
+
+function openUrlDialog() {
+  urlOverlay.hidden = false;
+  urlStatus.textContent = '';
+  urlStatus.classList.remove('error');
+  urlInput.focus();
+  urlInput.select();
+}
+
+/** 取得中は閉じない（取得は途中でやめられない。最長 20 秒で終わる）。 */
+function closeUrlDialog() {
+  if (urlBusy) return;
+  urlOverlay.hidden = true;
+}
+
+function setUrlBusy(busy: boolean) {
+  urlBusy = busy;
+  urlGo.disabled = busy;
+  urlInput.disabled = busy;
+}
+
+async function submitUrl() {
+  const raw = urlInput.value.trim();
+  if (!raw || urlBusy) return;
+  setUrlBusy(true);
+  urlStatus.classList.remove('error');
+  urlStatus.textContent = t('urlFetching');
+  let markdown: string;
+  try {
+    markdown = await invoke<string>('fetch_page', { url: raw, lang: getLang() });
+  } catch (e) {
+    setUrlBusy(false);
+    const { key, params } = fetchErrorKey(String(e));
+    urlStatus.classList.add('error');
+    urlStatus.textContent = t(key, params);
+    urlInput.focus();
+    return;
+  }
+  setUrlBusy(false);
+  urlOverlay.hidden = true;
+  urlInput.value = '';
+  // 変換した文書と同じく、保存先を持たない無題の文書で、読む表示で開く。
+  newDoc(markdown);
+  setEditing(false);
+  statusbar.hidden = false;
+  statusPath.textContent = t('urlOpened');
+}
+
 // The toolbar magnifier drops a menu so both scopes have a home: find in the
 // current document (⌘F) and search across every open document (⌘⇧F).
 function openSearchMenu() {
@@ -6307,6 +6416,23 @@ document.getElementById('search-cross')!.addEventListener('click', () => {
 document.addEventListener('click', (e) => {
   if (searchMenu.hidden) return;
   if (!(e.target as HTMLElement).closest('.search-wrap')) closeSearchMenu();
+});
+
+urlGo.addEventListener('click', () => void submitUrl());
+document.getElementById('url-cancel')!.addEventListener('click', closeUrlDialog);
+document.getElementById('url-close')!.addEventListener('click', closeUrlDialog);
+urlOverlay.addEventListener('click', (e) => {
+  if (e.target === urlOverlay) closeUrlDialog();
+});
+urlInput.addEventListener('keydown', (e) => {
+  // 日本語入力の変換確定の Enter では送らない。
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    void submitUrl();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    closeUrlDialog();
+  }
 });
 
 docSearchInput.addEventListener('input', runDocSearch);
@@ -6905,6 +7031,7 @@ listen<string>('menu', (e) => {
     case 'new': newDoc(); break;
     case 'template_from_doc': templateFromDoc(); break;
     case 'open': openBtn.click(); break;
+    case 'open_url': openUrlDialog(); break;
     case 'save': save(); break;
     case 'save_as': saveAs(); break;
     case 'export_html': exportHtml(); break;

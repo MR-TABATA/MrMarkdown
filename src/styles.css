@@ -1508,6 +1508,35 @@ body.has-doc #output { display: block; }
   white-space: nowrap;
 }
 
+/* Open a web page by URL (⌘⇧U) */
+.url-panel {
+  display: flex;
+  flex-direction: column;
+  background: var(--mrd-surface);
+  border: 1px solid var(--mrd-border);
+  border-radius: 10px;
+  width: 560px;
+  max-width: 92vw;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.55);
+}
+#url-close { background: transparent; border-color: transparent; color: var(--mrd-muted); padding: 4px 6px; }
+#url-close:hover { background: var(--mrd-surface-3); color: var(--mrd-text); }
+.url-body { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px 16px; }
+#url-input {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 14px;
+  border: 1px solid var(--mrd-border);
+  border-radius: 8px;
+  background: var(--mrd-bg);
+  color: var(--mrd-text);
+}
+#url-input:focus { outline: none; border-color: var(--mrd-accent); }
+.url-status { min-height: 18px; font-size: 12px; color: var(--mrd-muted); }
+.url-status.error { color: var(--mrd-danger, #e5534b); }
+.url-hint { margin: 0; font-size: 12px; line-height: 1.6; color: var(--mrd-faint); }
+.url-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
 /* Search across open documents (⌘⇧F) */
 .docsearch-panel {
   display: flex;

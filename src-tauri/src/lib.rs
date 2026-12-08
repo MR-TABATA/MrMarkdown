@@ -1,5 +1,6 @@
 mod jsontable;
 mod tabular;
+mod webpage;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -48,6 +49,20 @@ const MAX_TABLE_BYTES: u64 = 50 * 1024 * 1024;
 
 /// 上限を超えたファイル（`MAX_TABLE_BYTES`）を断るときの理由。画面が文言に直す。
 const TOO_LARGE: &str = "too-large";
+
+/// URL のページを取得して Markdown にする（本人が URL を入れたときだけ呼ばれる）。
+/// 公開アドレス以外へは接続しない。理由は `webpage` の定数（`blocked-address` など）で返し、画面が文言に直す。
+#[tauri::command]
+async fn fetch_page(url: String, lang: Option<String>) -> Result<String, String> {
+    webpage::fetch(&url, tabular::Lang::from_code(lang.as_deref())).await
+}
+
+/// 貼り付けた HTML（Web ページ・Word・Excel などのコピー）を Markdown にする。通信しない。
+/// 失敗しても貼り付けは止めない（画面が、文字だけを貼る）。
+#[tauri::command]
+fn paste_html_to_markdown(html: String) -> Result<String, String> {
+    webpage::fragment_to_markdown(&html)
+}
 
 /// A conversion that reported success but produced nothing. Belt and braces —
 /// anydoc reports a real error for the cases we have seen (below), but an empty
@@ -617,6 +632,7 @@ fn build_menu(app: &tauri::AppHandle, lang: &str, has_doc: bool) -> tauri::Resul
         &[
             &MenuItem::with_id(app, "new", pick("新規", "New"), true, Some("CmdOrCtrl+N"))?,
             &MenuItem::with_id(app, "open", pick("開く…", "Open…"), true, Some("CmdOrCtrl+O"))?,
+            &MenuItem::with_id(app, "open_url", pick("URL から開く…", "Open URL…"), true, Some("CmdOrCtrl+Shift+U"))?,
             // Not in DOC_ITEMS: comparing two files on disk needs no open document.
             &MenuItem::with_id(app, "compare", pick("2つのファイルを比較…", "Compare Two Files…"), true, Some("CmdOrCtrl+Shift+D"))?,
             &sep()?,
@@ -1159,7 +1175,7 @@ pub fn run() {
         .manage(PendingFile::default())
         .manage(DocOpen::default())
         .manage(FolderWatcher::default())
-        .invoke_handler(tauri::generate_handler![convert_file, table_from_text,
+        .invoke_handler(tauri::generate_handler![convert_file, table_from_text, fetch_page, paste_html_to_markdown,
             watch_folder,
             unwatch_folder,
             read_file,

@@ -252,6 +252,7 @@
           <button class="settings-nav-item" data-tab="docheader" role="tab" data-i18n="navDocHeader">文書ヘッダー</button>
           <button class="settings-nav-item" data-tab="templates" role="tab" data-i18n="navTemplates">テンプレート</button>
           <button class="settings-nav-item" data-tab="lang" role="tab" data-i18n="navLang">言語</button>
+          <button class="settings-nav-item" data-tab="paste" role="tab" data-i18n="navPaste">貼り付け</button>
           <button class="settings-nav-item" data-tab="updates" role="tab" data-i18n="navUpdates">更新</button>
           <button class="settings-nav-item" data-tab="licenses" role="tab" data-i18n="navLicenses">ライセンス</button>
         </nav>
@@ -299,6 +300,11 @@
           <section class="settings-pane" data-pane="lang" role="tabpanel">
             <div class="settings-section-title" data-i18n="langSection">言語</div>
             <div id="lang-options"></div>
+          </section>
+          <section class="settings-pane" data-pane="paste" role="tabpanel">
+            <div class="settings-section-title" data-i18n="pasteSection">貼り付け</div>
+            <label class="settings-check"><input type="checkbox" id="paste-html"> <span data-i18n="pasteHtml">Web ページ・Word・Excel などからのコピーを、Markdown にして貼る</span></label>
+            <p class="settings-note" data-i18n="pasteNote">見出し・リスト・表・リンク・強調などを含むコピーだけを変換します。エディタやターミナルからのコピーは、そのまま貼ります。オフにすると、いつも文字だけを貼ります。変換はこのパソコンの中で行い、どこにも送りません。</p>
           </section>
           <section class="settings-pane" data-pane="updates" role="tabpanel">
             <div class="settings-section-title" data-i18n="updatesSection">更新</div>
@@ -355,6 +361,26 @@
             <button id="conflict-theirs2" data-i18n="conflictTakeTheirs">ディスクを読み直す</button>
             <button id="conflict-mine2" class="primary" data-i18n="conflictKeepMine">自分の編集で上書き</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="url-overlay" class="overlay" hidden>
+    <div class="url-panel" role="dialog" aria-labelledby="url-title">
+      <div class="settings-head">
+        <h2 id="url-title" data-i18n="urlTitle">URL から開く</h2>
+        <button id="url-close" data-i18n-title="close">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="url-body">
+        <input id="url-input" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" data-i18n-placeholder="urlPlaceholder" />
+        <div id="url-status" class="url-status" role="status"></div>
+        <p class="url-hint" data-i18n="urlHint"></p>
+        <div class="url-actions">
+          <button id="url-cancel" data-i18n="cancel">キャンセル</button>
+          <button id="url-go" class="primary" data-i18n="urlOpen">開く</button>
         </div>
       </div>
     </div>

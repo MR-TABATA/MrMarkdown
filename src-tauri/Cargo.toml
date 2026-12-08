@@ -33,3 +33,10 @@ anydoc = "0.2.4"
 # CSV / TSV を表にして読む（src/tabular.rs）。どちらも anydoc 経由で既に入っている版（Cargo.lock に新しい crate は増えない）。
 csv = "1"
 encoding_rs = "0.8"
+# Web ページ（URL）を取得して Markdown にする（src/webpage.rs）。reqwest は更新機能が同じ機能指定で既に使っている
+# （default-features を切り、TLS は更新機能と同じ rustls。プロバイダは更新機能の `rustls` が ring を入れる）。
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
+htmd = "0.7"
+# 暗号プロバイダ。更新機能は更新確認のときに初めて入れるので、URL の取得も自分で入れる（reqwest は rustls-no-provider）。
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+url = "2"
