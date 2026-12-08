@@ -41,7 +41,11 @@ const ALLOWED_EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
 /// single object as key/value, an array of plain values); anything else is refused
 /// with a reason rather than opened as something you would not read. See
 /// `jsontable.rs`.
-const IMPORTABLE_EXTENSIONS: [&str; 4] = ["docx", "csv", "tsv", "json"];
+///
+/// **`.html` / `.htm` too** (a page saved from the browser): converted to Markdown on this
+/// machine, with the origin read from Chrome's "saved from url" comment when it is there.
+/// See `webpage.rs`.
+const IMPORTABLE_EXTENSIONS: [&str; 6] = ["docx", "csv", "tsv", "json", "html", "htm"];
 
 /// 表の形式（CSV・TSV・JSON）を開くときのファイルサイズの上限。ファイル全体を文字列にして、全行を
 /// セルの文字列にするので、数百 MB のファイルは、メモリを食って画面が止まる。超えたら、開かずに理由を出す。
@@ -62,6 +66,12 @@ async fn fetch_page(url: String, lang: Option<String>) -> Result<String, String>
 #[tauri::command]
 fn paste_html_to_markdown(html: String) -> Result<String, String> {
     webpage::fragment_to_markdown(&html)
+}
+
+/// 貼り付けた HTML 文書のソース（「ページのソースを表示」からのコピー）を Markdown にする。通信しない。
+#[tauri::command]
+fn paste_html_source_to_markdown(html: String) -> Result<String, String> {
+    webpage::source_to_markdown(&html)
 }
 
 /// A conversion that reported success but produced nothing. Belt and braces —
@@ -196,7 +206,7 @@ fn convert_file(path: String, lang: Option<String>) -> Result<String, String> {
         .map(|e| e.to_lowercase())
         .unwrap_or_default();
     // 表の形式は自前で読む（理由は IMPORTABLE_EXTENSIONS のコメント）。注記の言葉は画面の言語に合わせる。
-    if ext == "csv" || ext == "tsv" || ext == "json" {
+    if ext == "csv" || ext == "tsv" || ext == "json" || ext == "html" || ext == "htm" {
         let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
         if size > MAX_TABLE_BYTES {
             return Err(TOO_LARGE.to_string());
@@ -205,6 +215,8 @@ fn convert_file(path: String, lang: Option<String>) -> Result<String, String> {
         let lang = tabular::Lang::from_code(lang.as_deref());
         return if ext == "json" {
             jsontable::to_markdown(&bytes, lang)
+        } else if ext == "html" || ext == "htm" {
+            webpage::file_to_markdown(&bytes, lang)
         } else {
             tabular::to_markdown(&bytes, ext == "tsv", lang)
         };
@@ -1175,7 +1187,7 @@ pub fn run() {
         .manage(PendingFile::default())
         .manage(DocOpen::default())
         .manage(FolderWatcher::default())
-        .invoke_handler(tauri::generate_handler![convert_file, table_from_text, fetch_page, paste_html_to_markdown,
+        .invoke_handler(tauri::generate_handler![convert_file, table_from_text, fetch_page, paste_html_to_markdown, paste_html_source_to_markdown,
             watch_folder,
             unwatch_folder,
             read_file,
@@ -1278,6 +1290,8 @@ mod tests {
         assert!(is_importable("DATA.CSV"));
         assert!(is_importable("a.tsv"));
         assert!(is_importable("a.JSON"));
+        assert!(is_importable("page.HTML"));
+        assert!(is_importable("page.htm"));
         // anydoc は開けるが、**読める形にならない**ので名乗らない（定数のコメント）。
         assert!(!is_importable("a.xlsx"));
         assert!(!is_importable("a.pptx"));
@@ -1315,6 +1329,21 @@ mod tests {
         // 画面の言語が英語なら、注記も英語。
         let e = convert_file(csv.to_string_lossy().into_owned(), Some("en".into())).unwrap();
         assert!(e.contains("Read as Shift-JIS"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 保存したページ（`.html`）は、Markdown になり、保存元の注記が付く。`.htm` も同じ。
+    #[test]
+    fn convert_file_reads_a_saved_html_page() {
+        let dir = scratch("convert-html");
+        std::fs::create_dir_all(&dir).unwrap();
+        let html = "<!-- saved from url=(0022)https://a.example/p/q -->\n<html><head><title>題名</title></head><body><p><a href=\"r\">次</a></p></body></html>";
+        for name in ["p.html", "p.HTM"] {
+            let f = dir.join(name);
+            std::fs::write(&f, html).unwrap();
+            let md = convert_file(f.to_string_lossy().into_owned(), Some("ja".into())).unwrap();
+            assert!(md.contains("# 題名") && md.contains("[次](https://a.example/p/r)") && md.contains("保存元: https://a.example/p/q"), "{name}: {md}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

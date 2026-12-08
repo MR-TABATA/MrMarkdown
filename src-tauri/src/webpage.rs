@@ -331,10 +331,43 @@ fn find_tag(lower: &str, from: usize, name: &str) -> Option<usize> {
     None
 }
 
-/// 見出し行（`<th>` か `<thead>`）の無い表は、`htmd` が表にせず、セルを段落に崩す（Excel・Numbers のコピーや、
-/// 見出し行の無い Web の表は、ほとんどこの形）。**先頭の行のセルを `<th>` に昇格**してから渡す。
-/// すでに見出しのある表・入れ子の表（外側も内側も）・閉じていない表には触らない。
-fn promote_header_rows(html: &str) -> String {
+/// `<td>` ⇄ `<th>` のタグ名を付け替える（大文字小文字は問わない。`<thead>` などは触らない）。
+fn retag_cells(row: &str, from: &str, to: &str) -> String {
+    let lower = row.to_ascii_lowercase();
+    let (open_from, close_from) = (format!("<{from}"), format!("</{from}"));
+    let mut out = String::with_capacity(row.len());
+    let mut p = 0usize;
+    while p < row.len() {
+        if lower[p..].starts_with(&close_from) && tag_at(&lower, p, &close_from) {
+            out.push_str(&format!("</{to}"));
+            p += close_from.len();
+        } else if lower[p..].starts_with(&open_from) && tag_at(&lower, p, &open_from) {
+            out.push_str(&format!("<{to}"));
+            p += open_from.len();
+        } else {
+            let ch = row[p..].chars().next().unwrap();
+            out.push(ch);
+            p += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// `<tr …>…</tr>` を、`inner` の中から順に（開始位置, 終了位置（`</tr>` の直前））で返す。
+fn row_spans(lower: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut at = 0usize;
+    while let Some(start) = find_tag(lower, at, "tr") {
+        let end = lower[start..].find("</tr").map_or(lower.len(), |i| start + i);
+        spans.push((start, end));
+        at = end.max(start + 3);
+    }
+    spans
+}
+
+/// 入れ子でない `<table>` ごとに、中身（`<table …>` と `</table>` の間）を `f` で書き換える。
+/// `f` が `None` を返せば、そのまま。入れ子の表（外側も内側も）・閉じていない表には触らない。
+fn rewrite_tables(html: &str, f: impl Fn(&str, &str) -> Option<String>) -> String {
     let lower = html.to_ascii_lowercase(); // 長さを変えない（位置が html と揃う）
     let mut out = String::with_capacity(html.len());
     let mut at = 0usize;
@@ -364,36 +397,11 @@ fn promote_header_rows(html: &str) -> String {
         }
         let Some(close) = close else { break };
         out.push_str(&html[at..open_end]);
-        let inner = &html[open_end..close];
-        let inner_lower = &lower[open_end..close];
-        let has_header = find_tag(inner_lower, 0, "th").is_some() || find_tag(inner_lower, 0, "thead").is_some();
+        let (inner, inner_lower) = (&html[open_end..close], &lower[open_end..close]);
         let nested = find_tag(inner_lower, 0, "table").is_some();
-        if has_header || nested {
-            out.push_str(inner);
-        } else if let Some(tr) = find_tag(inner_lower, 0, "tr") {
-            let tr_end = inner_lower[tr..].find("</tr").map_or(inner.len(), |i| tr + i);
-            let (row, row_lower) = (&inner[tr..tr_end], &inner_lower[tr..tr_end]);
-            out.push_str(&inner[..tr]);
-            let mut p = 0usize;
-            let mut cell = String::with_capacity(row.len());
-            while p < row.len() {
-                let rest = &row_lower[p..];
-                if rest.starts_with("</td") && tag_at(row_lower, p, "</td") {
-                    cell.push_str("</th");
-                    p += 4;
-                } else if rest.starts_with("<td") && tag_at(row_lower, p, "<td") {
-                    cell.push_str("<th");
-                    p += 3;
-                } else {
-                    let ch = row[p..].chars().next().unwrap();
-                    cell.push(ch);
-                    p += ch.len_utf8();
-                }
-            }
-            out.push_str(&cell);
-            out.push_str(&inner[tr_end..]);
-        } else {
-            out.push_str(inner);
+        match if nested { None } else { f(inner, inner_lower) } {
+            Some(new_inner) => out.push_str(&new_inner),
+            None => out.push_str(inner),
         }
         at = close;
     }
@@ -401,7 +409,498 @@ fn promote_header_rows(html: &str) -> String {
     out
 }
 
-fn converter() -> htmd::HtmlToMarkdown {
+/// タグ（小文字にしたもの）の `colspan` の値。無い・読めない・1 以下は 1。上限 100（巨大な値で表が膨らまないように）。
+fn colspan_of(tag_lower: &str) -> usize {
+    let Some(i) = tag_lower.find("colspan") else { return 1 };
+    let digits: String = tag_lower[i + 7..]
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '=' || c == '"' || c == '\'')
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<usize>().unwrap_or(1).clamp(1, 100)
+}
+
+/// `colspan="N"` のセルの後ろに、空のセルを N-1 個足す。`htmd` は `colspan` を無視するので、そのままだと、
+/// またがる見出し（`EST. SALARY` が 2 列にまたがる、など）が、下の列とずれた位置に入る。
+/// Markdown の表に「またがる」は無いので、見た目は、空のセルが並ぶ形になる（`rowspan` は未対応）。
+fn expand_colspans(html: &str) -> String {
+    rewrite_tables(html, |inner, lower| {
+        let mut out = String::with_capacity(inner.len());
+        let mut p = 0usize;
+        let mut changed = false;
+        loop {
+            let next = [find_tag(lower, p, "td").map(|i| (i, "td")), find_tag(lower, p, "th").map(|i| (i, "th"))]
+                .into_iter()
+                .flatten()
+                .min_by_key(|x| x.0);
+            let Some((i, kind)) = next else { break };
+            let Some(tag_end) = lower[i..].find('>').map(|j| i + j + 1) else { break };
+            let n = colspan_of(&lower[i..tag_end]);
+            let close_pat = format!("</{kind}");
+            let Some(c) = lower[tag_end..].find(&close_pat).map(|j| tag_end + j) else { break };
+            let Some(c_end) = lower[c..].find('>').map(|j| c + j + 1) else { break };
+            out.push_str(&inner[p..c_end]);
+            for _ in 1..n {
+                out.push_str(&format!("<{kind}></{kind}>"));
+                changed = true;
+            }
+            p = c_end;
+        }
+        if !changed {
+            return None;
+        }
+        out.push_str(&inner[p..]);
+        Some(out)
+    })
+}
+
+/// 表の見出しを、`htmd` が表にできる形に整える（できない形だと、表にならず、セルが段落に崩れる）。
+/// - **見出し行（`<th>` か `<thead>`）の無い表**（Excel・Numbers のコピーや、多くの Web の表）:
+///   先頭の行のセルを `<th>` に昇格する。
+/// - **`<thead>` に行が複数ある表**（上にグループ名、下に列名、など）: `htmd` は最初の行だけを見出しにし、
+///   下の列名を落としてしまう。**いちばん下の行を見出しにし、上の行は本文の先頭の行にする**（何も落とさない）。
+/// すでに普通の見出しのある表・入れ子の表・閉じていない表には触らない。
+fn promote_header_rows(html: &str) -> String {
+    promote_header_rows_counted(html).0
+}
+
+/// `promote_header_rows` と、「見出しの段を入れ替えた表」の数。
+fn promote_header_rows_counted(html: &str) -> (String, usize) {
+    let merged = std::cell::Cell::new(0usize);
+    let expanded = expand_colspans(html);
+    let out = rewrite_tables(&expanded, |inner, lower| {
+        let thead_open = find_tag(lower, 0, "thead");
+        if let Some(t_open) = thead_open {
+            let t_close = lower[t_open..].find("</thead").map(|i| t_open + i)?;
+            let head_lower = &lower[t_open..t_close];
+            let rows = row_spans(head_lower);
+            if rows.len() < 2 {
+                return None;
+            }
+            // 最後の行を残し、それより上の行を td にして、本文の先頭へ移す。
+            let moved: String = rows[..rows.len() - 1]
+                .iter()
+                .map(|&(a, b)| format!("{}</tr>", retag_cells(&inner[t_open + a..t_open + b], "th", "td")))
+                .collect();
+            let last_start = t_open + rows[rows.len() - 1].0;
+            let head_first = t_open + rows[0].0;
+            let t_close_end = lower[t_close..].find('>').map_or(t_close, |i| t_close + i + 1);
+            // thead の中身を「最後の行だけ」にする。
+            let new_head = format!("{}{}", &inner[t_open..head_first], &inner[last_start..t_close_end]);
+            let after = &inner[t_close_end..];
+            let after_lower = &lower[t_close_end..];
+            // 本文の先頭: `<tbody …>` の直後。無ければ、`</thead>` の直後に、行をそのまま置く。
+            let body_insert = find_tag(after_lower, 0, "tbody")
+                .and_then(|i| after_lower[i..].find('>').map(|j| i + j + 1))
+                .unwrap_or(0);
+            let mut out = String::with_capacity(inner.len() + moved.len());
+            out.push_str(&inner[..t_open]);
+            out.push_str(&new_head);
+            out.push_str(&after[..body_insert]);
+            out.push_str(&moved);
+            out.push_str(&after[body_insert..]);
+            merged.set(merged.get() + 1);
+            return Some(out);
+        }
+        if find_tag(lower, 0, "th").is_some() {
+            return None;
+        }
+        let rows = row_spans(lower);
+        let &(a, b) = rows.first()?;
+        Some(format!("{}{}{}", &inner[..a], retag_cells(&inner[a..b], "td", "th"), &inner[b..]))
+    });
+    (out, merged.get())
+}
+
+/// 数字だけ（通貨記号・桁区切り・小数点・%・先頭の符号・括弧）のセルか。日付（`Dec 5, 2026`）・文字・
+/// 途中に `-` のあるもの（`2026-12-08`・電話番号）は違う。
+fn is_numeric_cell(c: &str) -> bool {
+    let t = c.trim();
+    let body = t.strip_prefix(['-', '\u{2212}', '+']).unwrap_or(t);
+    body.chars().any(|ch| ch.is_ascii_digit())
+        && body.chars().all(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '.' | '%' | '(' | ')' | ' ' | '£' | '$' | '€' | '¥' | '\u{ffe5}'))
+}
+
+/// 表の行の、桁そろえの空白を詰める。`htmd` は、いちばん長いセルに合わせて全行を空白で埋めるので、
+/// 説明文の長いセルが 1 つあるだけで、行が数千文字になり、編集できなくなる。区切り行は `---` に揃える。
+/// **数字のセルが 8 割以上を占める列は、右そろえ（`---:`）にする**（金額などの桁が読みやすい）。
+/// 行頭の字下げ（リストの中の表）は残す。コードブロックの中は触らない。
+fn compact_tables(md: &str) -> String {
+    fn cells(line: &str) -> Vec<String> {
+        let t = line.trim();
+        let t = t.strip_prefix('|').unwrap_or(t);
+        let t = t.strip_suffix('|').filter(|_| !t.ends_with("\\|")).unwrap_or(t);
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut prev_backslash = false;
+        for c in t.chars() {
+            if c == '|' && !prev_backslash {
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur.push(c);
+            }
+            prev_backslash = c == '\\' && !prev_backslash;
+        }
+        out.push(cur);
+        out
+    }
+    fn is_sep(cs: &[String]) -> bool {
+        cs.iter().all(|c| {
+            let c = c.trim();
+            !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':')
+        })
+    }
+    /// 連続した表の行（同じ字下げ）を書き直す。
+    fn flush(block: &mut Vec<String>, out: &mut Vec<String>) {
+        if block.is_empty() {
+            return;
+        }
+        let parsed: Vec<(String, Vec<String>)> = block
+            .iter()
+            .map(|l| {
+                let t = l.trim_start();
+                (l[..l.len() - t.len()].to_string(), cells(l))
+            })
+            .collect();
+        let sep_at = parsed.iter().position(|(_, c)| is_sep(c));
+        let width = parsed.iter().map(|(_, c)| c.len()).max().unwrap_or(0);
+        // 数字の列（区切り行より下の、空でないセルの 8 割以上が数字。2 個以上）。
+        let mut right = vec![false; width];
+        if let Some(sep) = sep_at {
+            for (col, flag) in right.iter_mut().enumerate() {
+                let vals: Vec<&str> = parsed[sep + 1..]
+                    .iter()
+                    .filter_map(|(_, c)| c.get(col).map(|v| v.trim()))
+                    .filter(|v| !v.is_empty())
+                    .collect();
+                let numeric = vals.iter().filter(|v| is_numeric_cell(v)).count();
+                *flag = numeric >= 2 && numeric * 10 >= vals.len() * 8;
+            }
+        }
+        for (i, (indent, cs)) in parsed.iter().enumerate() {
+            let mut line = format!("{indent}|");
+            for (col, c) in cs.iter().enumerate() {
+                let c = c.trim();
+                if Some(i) == sep_at {
+                    let left = c.starts_with(':');
+                    let rt = c.ends_with(':') || right.get(col).copied().unwrap_or(false);
+                    line.push_str(&format!(" {}---{} |", if left { ":" } else { "" }, if rt { ":" } else { "" }));
+                } else {
+                    line.push(' ');
+                    line.push_str(&c.split_whitespace().collect::<Vec<_>>().join(" "));
+                    line.push_str(" |");
+                }
+            }
+            out.push(line);
+        }
+        block.clear();
+    }
+    let mut in_fence = false;
+    let mut lines_out: Vec<String> = Vec::new();
+    let mut block: Vec<String> = Vec::new();
+    for line in md.split('\n') {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            flush(&mut block, &mut lines_out);
+            in_fence = !in_fence;
+            lines_out.push(line.to_string());
+            continue;
+        }
+        let indent = line.len() - t.len();
+        let is_row = !in_fence && t.starts_with('|') && t.trim_end().ends_with('|');
+        // 字下げが変わったら、別の表。
+        if is_row && block.first().map_or(false, |b| b.len() - b.trim_start().len() != indent) {
+            flush(&mut block, &mut lines_out);
+        }
+        if is_row {
+            block.push(line.to_string());
+        } else {
+            flush(&mut block, &mut lines_out);
+            lines_out.push(line.to_string());
+        }
+    }
+    flush(&mut block, &mut lines_out);
+    lines_out.join("\n")
+}
+
+/// `<main>` の中身（入れ子は数える）。無ければ `None`。サイト全体のメニュー・フッターを除いて、本文だけを取るため。
+const VOID_TAGS: [&str; 14] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"];
+
+/// 開始タグ（`<` から `>` まで。小文字にしたもの）が、画面には出ない要素を示すか。CSS は読まず、
+/// 属性と、広く使われる枠組み（Bootstrap）の決まったクラス名だけで見る。
+/// `hidden`・`aria-hidden="true"`・`display:none`・`modal`・`dropdown-menu`・`d-none`・`collapse`（`show` が無いもの）・
+/// `visually-hidden`・`sr-only`。画面幅で出る `d-md-block` などが付いた `d-none` は、出る場合があるので残す。
+fn is_hidden_tag(tag: &str) -> bool {
+    let attr_bool = |name: &str| {
+        tag.match_indices(name).any(|(i, _)| {
+            let before = tag[..i].chars().last();
+            let after = tag[i + name.len()..].chars().next();
+            matches!(before, Some(c) if c.is_whitespace() || c == '"' || c == '\'')
+                && matches!(after, Some(c) if c.is_whitespace() || c == '>' || c == '=' || c == '/')
+        })
+    };
+    if attr_bool("hidden") && !tag.contains("type=\"hidden\"") && !tag.contains("type=hidden") {
+        return true;
+    }
+    if tag.contains("aria-hidden=\"true\"") || tag.contains("aria-hidden='true'") || tag.contains("aria-hidden=true") {
+        return true;
+    }
+    let squeezed: String = tag.chars().filter(|c| !c.is_whitespace()).collect();
+    if squeezed.contains("display:none") {
+        return true;
+    }
+    let Some(ci) = tag.find("class=") else { return false };
+    let rest = &tag[ci + 6..];
+    let (quote, rest) = match rest.chars().next() {
+        Some(q @ ('"' | '\'')) => (Some(q), &rest[1..]),
+        _ => (None, rest),
+    };
+    let end = rest.find(|c: char| quote.map_or(c.is_whitespace() || c == '>', |q| c == q)).unwrap_or(rest.len());
+    let classes: Vec<&str> = rest[..end].split_whitespace().collect();
+    let has = |c: &str| classes.contains(&c);
+    let shown_on_wide = classes.iter().any(|c| {
+        c.strip_prefix("d-").and_then(|r| r.split_once('-')).map_or(false, |(bp, disp)| {
+            matches!(bp, "sm" | "md" | "lg" | "xl" | "xxl") && disp != "none"
+        })
+    });
+    (has("d-none") && !shown_on_wide)
+        || has("modal")
+        || has("dropdown-menu")
+        || has("visually-hidden")
+        || has("sr-only")
+        || (has("collapse") && !has("show"))
+}
+
+/// 画面には出ない要素（`is_hidden_tag`）を、中身ごと除く。数も返す。`<script>`・`<style>` の中は見ない。
+fn strip_hidden(html: &str) -> (String, usize) {
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let (mut i, mut last, mut removed) = (0usize, 0usize, 0usize);
+    while i < lower.len() {
+        let Some(lt) = lower[i..].find('<').map(|j| i + j) else { break };
+        // コメントは飛ばす。
+        if lower[lt..].starts_with("<!--") {
+            i = lower[lt + 4..].find("-->").map_or(lower.len(), |j| lt + 4 + j + 3);
+            continue;
+        }
+        let name_start = lt + 1;
+        let name_end = (name_start..lower.len())
+            .find(|&k| !(bytes[k].is_ascii_alphanumeric() || bytes[k] == b'-'))
+            .unwrap_or(lower.len());
+        let name = &lower[name_start..name_end];
+        let Some(gt) = lower[lt..].find('>').map(|j| lt + j) else { break };
+        if name.is_empty() {
+            i = gt + 1;
+            continue;
+        }
+        if name == "script" || name == "style" {
+            let close = format!("</{name}");
+            i = lower[gt..].find(&close).map_or(lower.len(), |j| gt + j + close.len());
+            continue;
+        }
+        if !is_hidden_tag(&lower[lt..=gt]) {
+            i = gt + 1;
+            continue;
+        }
+        // 隠れた要素の終わりを探す（同じ名前の入れ子を数える）。
+        let end = if VOID_TAGS.contains(&name) || lower[..gt].ends_with('/') {
+            Some(gt + 1)
+        } else {
+            let mut depth = 1usize;
+            let mut scan = gt + 1;
+            let mut found = None;
+            while depth > 0 {
+                let o = find_tag(&lower, scan, name);
+                let c = find_tag(&lower, scan, &format!("/{name}"));
+                match (o, c) {
+                    (Some(o), Some(c)) if o < c => {
+                        // 同名の開始タグ。自己閉じは数えない。
+                        let og = lower[o..].find('>').map_or(lower.len(), |j| o + j);
+                        if !lower[..og].ends_with('/') {
+                            depth += 1;
+                        }
+                        scan = og + 1;
+                    }
+                    (_, Some(c)) => {
+                        depth -= 1;
+                        let cg = lower[c..].find('>').map_or(lower.len(), |j| c + j);
+                        scan = cg + 1;
+                        if depth == 0 {
+                            found = Some(cg + 1);
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            found
+        };
+        match end {
+            Some(e) => {
+                out.push_str(&html[last..lt]);
+                last = e;
+                i = e;
+                removed += 1;
+            }
+            // 閉じが見つからないときは、触らない。
+            None => i = gt + 1,
+        }
+    }
+    out.push_str(&html[last..]);
+    (out, removed)
+}
+
+/// 隣り合うインライン要素の間に空白を補う（`</span><span>` → `</span> <span>`）。画面では CSS の余白で離れていても、
+/// HTML には空白が無く、文字がくっつくため。`<pre>`・`<code>` の中（色づけの `<span>` が並ぶ）は触らない。
+fn space_inline_runs(html: &str) -> String {
+    const INLINE: [&str; 8] = ["span", "strong", "b", "small", "em", "i", "time", "label"];
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len() + html.len() / 50);
+    let mut pos = 0usize;
+    let mut code_depth = 0i32;
+    while let Some(j) = lower[pos..].find("</") {
+        let at = pos + j;
+        let name_end = lower[at + 2..].find('>').map(|k| at + 2 + k);
+        let Some(ge) = name_end else { break };
+        let name = lower[at + 2..ge].trim();
+        // pre / code の深さ（開きは、直前までの区間で数える）
+        for t in ["<pre", "<code"] {
+            code_depth += lower[pos..at].matches(t).count() as i32;
+        }
+        if name == "pre" || name == "code" {
+            code_depth -= 1;
+        }
+        out.push_str(&html[pos..ge + 1]);
+        pos = ge + 1;
+        if code_depth <= 0 && INLINE.contains(&name) {
+            let after = &lower[pos..];
+            if after.starts_with('<') && !after.starts_with("</") {
+                let next: String = after[1..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+                if INLINE.contains(&next.as_str()) || next == "a" {
+                    out.push(' ');
+                }
+            }
+        }
+    }
+    out.push_str(&html[pos..]);
+    out
+}
+
+fn main_inner(html: &str) -> Option<&str> {
+    let lower = html.to_ascii_lowercase();
+    let open = find_tag(&lower, 0, "main")?;
+    let start = open + lower[open..].find('>')? + 1;
+    let mut depth = 1usize;
+    let mut scan = start;
+    while depth > 0 {
+        let next_open = find_tag(&lower, scan, "main");
+        let next_close = find_tag(&lower, scan, "/main");
+        match (next_open, next_close) {
+            (Some(o), Some(c)) if o < c => {
+                depth += 1;
+                scan = o + 5;
+            }
+            (_, Some(c)) => {
+                depth -= 1;
+                if depth == 0 {
+                    let inner = html[start..c].trim();
+                    return if inner.is_empty() { None } else { Some(inner) };
+                }
+                scan = c + 6;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// 説明文（alt）の無い画像 `![](…)` を取り除く。旗・ロゴ・矢印などの飾りで、文字として残る情報が無い
+/// （長い URL だけが残って、表や本文を読めなくする）。中身の無くなったリンク `[ ](…)` も取り除く。
+/// 取り除いた画像の数を返す。コードブロックの中は触らない。
+fn drop_decorative_images(md: &str) -> (String, usize) {
+    let mut removed = 0usize;
+    let mut in_fence = false;
+    let mut out = String::with_capacity(md.len());
+    for (n, line) in md.split('\n').enumerate() {
+        if n > 0 {
+            out.push('\n');
+        }
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+        }
+        if in_fence || !line.contains("![](") {
+            out.push_str(line);
+            continue;
+        }
+        let mut rest = line;
+        let mut cleaned = String::with_capacity(line.len());
+        while let Some(i) = rest.find("![](") {
+            cleaned.push_str(&rest[..i]);
+            let after = &rest[i + 4..];
+            // 宛先: `<…>` か、空白・`)` まで。続く `"title"` があれば、閉じ `)` まで。
+            let end = if let Some(inner) = after.strip_prefix('<') {
+                inner.find('>').map(|j| 1 + j + 1)
+            } else {
+                after.find(|c: char| c.is_whitespace() || c == ')')
+            };
+            let close = end.and_then(|e| after[e..].find(')').map(|k| e + k + 1));
+            match close {
+                Some(c) => {
+                    removed += 1;
+                    rest = &after[c..];
+                }
+                None => {
+                    cleaned.push_str("![](");
+                    rest = after;
+                }
+            }
+        }
+        cleaned.push_str(rest);
+        // `[   ](url)`（画像だけだったリンク）を除く。
+        let mut tidy = String::with_capacity(cleaned.len());
+        let mut r = cleaned.as_str();
+        while let Some(i) = r.find('[') {
+            let after = &r[i + 1..];
+            let close_br = after.find(']');
+            let is_empty_link = close_br.map_or(false, |c| {
+                after[..c].trim().is_empty() && after[c + 1..].starts_with('(')
+            });
+            if is_empty_link {
+                let c = close_br.unwrap();
+                let dest_start = c + 2;
+                let end = if after[dest_start..].starts_with('<') {
+                    after[dest_start..].find('>').and_then(|j| after[dest_start + j..].find(')').map(|k| dest_start + j + k + 1))
+                } else {
+                    after[dest_start..].find(')').map(|k| dest_start + k + 1)
+                };
+                if let Some(e) = end {
+                    tidy.push_str(&r[..i]);
+                    r = &after[e..];
+                    continue;
+                }
+            }
+            tidy.push_str(&r[..i + 1]);
+            r = after;
+        }
+        tidy.push_str(r);
+        // 画像だけだった項目・セルの、行頭の空の記号（`- ` だけの行）は、空行にする。
+        if tidy.trim() == "-" || tidy.trim() == "*" {
+            tidy.clear();
+        }
+        out.push_str(&tidy);
+    }
+    (out, removed)
+}
+
+/// `skip_chrome`: ページ全体の変換では、サイトのメニュー（`nav`）・フッター（`footer`）・選択ボックス（`select`。
+/// 画面では閉じていて、選択肢の文字だけが本文に混ざるため）も飛ばす。
+/// 本人がコピーした範囲（貼り付け）は、選んだものなので飛ばさない。
+fn converter(skip_chrome: bool) -> htmd::HtmlToMarkdown {
+    let mut skip = vec!["script", "style", "noscript", "template", "svg", "iframe", "head"];
+    if skip_chrome {
+        skip.extend(["nav", "footer", "select"]);
+    }
     htmd::HtmlToMarkdown::builder()
         // 箇条書きは `- 項目`、番号つきは `1. 項目`（MrMarkdown の他の出力・書き方に合わせる。既定は `*   項目`）。
         .options(htmd::options::Options {
@@ -410,7 +909,7 @@ fn converter() -> htmd::HtmlToMarkdown {
             ol_number_spacing: 1,
             ..Default::default()
         })
-        .skip_tags(vec!["script", "style", "noscript", "template", "svg", "iframe", "head"])
+        .skip_tags(skip)
         .build()
 }
 
@@ -421,30 +920,200 @@ pub fn fragment_to_markdown(html: &str) -> Result<String, String> {
     if html.len() > MAX_BYTES {
         return Err(TOO_LARGE.to_string());
     }
-    let md = converter().convert(&promote_header_rows(html)).map_err(|e| format!("fetch-failed:{e}"))?;
-    let md = md.trim().to_string();
+    let md = converter(false).convert(&promote_header_rows(html)).map_err(|e| format!("fetch-failed:{e}"))?;
+    let (md, _) = drop_decorative_images(md.trim());
+    let md = compact_tables(&md);
     if md.is_empty() { Err(NO_BODY.to_string()) } else { Ok(md) }
 }
 
-/// HTML を Markdown にする（通信なし）。本文が空なら `Err(NO_BODY)`。
-/// 本文に見出し（`# `）が 1 つも無く、`<title>` があるときは、それを先頭の見出しにする
-/// （題名が `<title>` にしか無いページで、題名が消えないように）。
-fn html_to_markdown(html: &str, base: &Url) -> Result<String, String> {
-    let md = converter().convert(&promote_header_rows(html)).map_err(|e| format!("fetch-failed:{e}"))?;
-    let md = absolutize(md.trim(), base);
+/// ページの変換結果と、何をしたか（注記に出す）。
+struct Converted {
+    md: String,
+    /// `<main>` の中だけを取り込んだ。
+    used_main: bool,
+    /// `nav` / `footer` を除いた（取り込む範囲に、実際にあった）。
+    skipped_chrome: bool,
+    /// 説明文（alt）の無い画像を除いた数。
+    dropped_images: usize,
+    /// 見出しが複数段あり、下の段を見出しにした表の数。
+    merged_headers: usize,
+    /// 画面には出ない要素（`hidden`・`display:none`・メニュー・ポップアップなど）を除いた数。
+    hidden_removed: usize,
+}
+
+/// HTML のページを Markdown にする（通信なし）。本文が空なら `Err(NO_BODY)`。
+/// - `<main>` があれば、その中だけを変換する（サイト全体のメニューが本文より先に何千行も入るため）。
+/// - 本文に見出し（`# `）が 1 つも無く、`<title>` があるときは、それを先頭の見出しにする
+///   （題名が `<title>` にしか無いページで、題名が消えないように）。
+/// - `base` があれば、相対リンク・画像の URL をそれを基準に絶対にする（URL 取得・保存元つきの保存ページ）。
+fn convert_page(html: &str, base: Option<&Url>) -> Result<Converted, String> {
+    let (visible, hidden_removed) = strip_hidden(html);
+    let main = main_inner(&visible);
+    let source = space_inline_runs(main.unwrap_or(&visible));
+    let source = source.as_str();
+    let lower = source.to_ascii_lowercase();
+    let skipped_chrome = ["nav", "footer", "select"].iter().any(|t| find_tag(&lower, 0, t).is_some());
+    let (prepared, merged_headers) = promote_header_rows_counted(source);
+    let md = converter(true).convert(&prepared).map_err(|e| format!("fetch-failed:{e}"))?;
+    let (md, dropped_images) = drop_decorative_images(md.trim());
+    let md = compact_tables(&md);
+    let md = match base {
+        Some(b) => absolutize(md.trim(), b),
+        None => md.trim().to_string(),
+    };
     if md.trim().is_empty() {
         return Err(NO_BODY.to_string());
     }
     let has_heading = md.lines().any(|l| l.starts_with("# "));
-    match page_title(html) {
-        Some(title) if !has_heading => Ok(format!("# {title}\n\n{md}")),
-        _ => Ok(md),
+    let md = match page_title(html) {
+        Some(title) if !has_heading => format!("# {title}\n\n{md}"),
+        _ => md,
+    };
+    Ok(Converted { md, used_main: main.is_some(), skipped_chrome, dropped_images, merged_headers, hidden_removed })
+}
+
+fn html_to_markdown(html: &str, base: Option<&Url>) -> Result<String, String> {
+    convert_page(html, base).map(|c| c.md)
+}
+
+/// 変換で省いたものの注記（取り込んだページの先頭に出す）。
+fn conversion_notes(c: &Converted, ja: bool) -> Vec<String> {
+    let mut notes = Vec::new();
+    if c.used_main {
+        notes.push(if ja {
+            "本文（<main>）の中だけを取り込みました".to_string()
+        } else {
+            "Only the main content (<main>) was imported".to_string()
+        });
     }
+    if c.skipped_chrome {
+        notes.push(if ja {
+            "メニュー（nav）・フッター・選択ボックス（select）のうち、ページにあったものは除きました".to_string()
+        } else {
+            "Navigation (nav), footer and select boxes (select) were left out where the page had them".to_string()
+        });
+    }
+    if c.hidden_removed > 0 {
+        let n = c.hidden_removed;
+        notes.push(if ja {
+            format!("画面には出ない部分（隠し属性・メニュー・ポップアップなど）{n} 個を除きました")
+        } else {
+            format!("{n} element(s) that the page does not show (hidden attributes, menus, pop-ups) were left out")
+        });
+    }
+    if c.merged_headers > 0 {
+        let n = c.merged_headers;
+        notes.push(if ja {
+            format!("見出しが複数段の表 {n} 個は、いちばん下の段を見出しにし、上の段を本文の先頭の行にしました")
+        } else {
+            format!("In {n} table(s) with several header rows, the lowest row is the header and the rows above it became the first body rows")
+        });
+    }
+    if c.dropped_images > 0 {
+        let n = c.dropped_images;
+        notes.push(if ja {
+            format!("説明文のない画像（飾り）{n} 個を除きました")
+        } else {
+            format!("{n} image(s) without a description (decoration) were left out")
+        });
+    }
+    notes
+}
+
+/// Chrome などの「ページを完全に保存」が先頭に残す `<!-- saved from url=(0049)https://… -->` から、保存元の URL を取り出す。
+/// 括弧の数字は URL の長さ。URL にはハイフンが入る（`premier-league`）ので、終わりの目印には使えない。
+fn saved_from_url(html: &str) -> Option<Url> {
+    let head = html.get(..html.len().min(4096)).or_else(|| html.get(..html.len().min(4095)))?;
+    let lower = head.to_ascii_lowercase();
+    let i = lower.find("saved from url=(")? + "saved from url=(".len();
+    let after = head.get(i..)?;
+    let close = after.find(')')?;
+    let rest = after.get(close + 1..)?;
+    let by_length = after[..close]
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0)
+        .and_then(|n| rest.get(..n));
+    let http = |raw: &str| Url::parse(raw).ok().filter(|u| matches!(u.scheme(), "http" | "https"));
+    // 長さで取った候補が URL として読めない・長さが合わないときは、空白までを URL と見る（末尾の `-->` は空白の後ろにある）。
+    by_length
+        .filter(|u| !u.contains(char::is_whitespace))
+        .and_then(http)
+        .or_else(|| rest.split_whitespace().next().and_then(http))
+}
+
+/// 本文に、元の場所が分からないまま残った相対リンク・画像があるか。
+fn has_relative_links(md: &str) -> bool {
+    md.split("](").skip(1).any(|rest| {
+        let dest: String = rest.chars().take_while(|c| !c.is_whitespace() && *c != ')').collect();
+        !(dest.is_empty() || dest.starts_with('#') || Url::parse(&dest).is_ok())
+    })
+}
+
+/// HTML ファイル（`.html` / `.htm`。ブラウザで「ページを保存」したもの）を Markdown にする。通信しない。
+/// 文字コードは、BOM → `<meta>` の順（ファイルにはヘッダが無い）。保存元の URL が残っていれば、相対リンクの基準にする。
+pub fn file_to_markdown(bytes: &[u8], lang: Lang) -> Result<String, String> {
+    if bytes.len() > MAX_BYTES {
+        return Err(TOO_LARGE.to_string());
+    }
+    let dec = decode_html(bytes, None);
+    let base = saved_from_url(&dec.text);
+    let converted = convert_page(&dec.text, base.as_ref())?;
+    let body = converted.md.clone();
+    let ja = lang == Lang::Ja;
+    let mut notes: Vec<String> = Vec::new();
+    if let Some(b) = &base {
+        notes.push(if ja {
+            format!("保存元: {b}（相対リンク・画像は、これを基準に直しました）")
+        } else {
+            format!("Saved from: {b} (relative links and images were resolved against it)")
+        });
+    } else if has_relative_links(&body) {
+        notes.push(if ja {
+            "保存元が分からないため、相対リンク・画像はそのままです".to_string()
+        } else {
+            "The original location is unknown, so relative links and images are left as they are".to_string()
+        });
+    }
+    if dec.encoding != "UTF-8" {
+        notes.push(if ja { format!("{} として読みました", dec.encoding) } else { format!("Read as {}", dec.encoding) });
+    }
+    if dec.had_errors {
+        notes.push(if ja {
+            "読み取れない文字があり、置き換えました".to_string()
+        } else {
+            "Some characters could not be read and were replaced".to_string()
+        });
+    }
+    notes.extend(conversion_notes(&converted, ja));
+    if body.contains("![") {
+        notes.push(if ja {
+            "画像は取り込まず、URL のまま残しています".to_string()
+        } else {
+            "Images were not imported; they stay as URLs".to_string()
+        });
+    }
+    let mut out = callout(lang, &notes);
+    out.push_str(&body);
+    out.push('\n');
+    Ok(out)
+}
+
+/// 貼り付けた HTML 文書のソース（「ページのソースを表示」からのコピー）を Markdown にする。通信しない。
+/// `<title>` を見出しにし、保存元の URL があれば相対リンクを直す。注記は付けない（貼る文章に混ぜない）。
+pub fn source_to_markdown(html: &str) -> Result<String, String> {
+    if html.len() > MAX_BYTES {
+        return Err(TOO_LARGE.to_string());
+    }
+    let base = saved_from_url(html);
+    html_to_markdown(html, base.as_ref())
 }
 
 fn page(fetched: &Fetched, start: &Url, secs: u64, lang: Lang) -> Result<String, String> {
     let dec = decode_html(&fetched.bytes, fetched.content_type.as_deref());
-    let body = html_to_markdown(&dec.text, &fetched.final_url)?;
+    let converted = convert_page(&dec.text, Some(&fetched.final_url))?;
+    let body = converted.md.clone();
     let ja = lang == Lang::Ja;
     let date = utc_date(secs);
     let mut notes: Vec<String> = Vec::new();
@@ -480,6 +1149,7 @@ fn page(fetched: &Fetched, start: &Url, secs: u64, lang: Lang) -> Result<String,
             "The encoding could not be determined; read as UTF-8 (unreadable characters were replaced)".to_string()
         });
     }
+    notes.extend(conversion_notes(&converted, ja));
     if body.contains("![") {
         notes.push(if ja {
             "画像は取得せず、URL のまま残しています".to_string()
@@ -607,7 +1277,7 @@ mod tests {
         let html = "<html><head><title>タイトル</title><style>p{color:red}</style></head><body>\
             <script>alert(1)</script><h1>見出し</h1><p>本文 <b>太字</b> と <a href=\"/a\">リンク</a></p>\
             <ul><li>一</li><li>二</li></ul><noscript>JS を有効に</noscript></body></html>";
-        let md = html_to_markdown(html, &base()).unwrap();
+        let md = html_to_markdown(html, Some(&base())).unwrap();
         assert!(md.contains("# 見出し"), "{md}");
         // 本文に見出しがあるので、`<title>` は重ねて出さない。
         assert_eq!(md.matches("\n# ").count() + usize::from(md.starts_with("# ")), 1, "{md}");
@@ -622,17 +1292,17 @@ mod tests {
     #[test]
     fn a_page_whose_only_heading_is_the_title_keeps_it() {
         let html = "<html><head><title>Example &amp; Domain</title></head><body><p>本文</p></body></html>";
-        let md = html_to_markdown(html, &base()).unwrap();
+        let md = html_to_markdown(html, Some(&base())).unwrap();
         // 実体参照は解け、Markdown の特殊文字（`&` など）は htmd がエスケープする（表示では `&` に戻る）。
         assert!(md.starts_with("# Example \\& Domain\n\n本文"), "{md}");
         // 題名に Markdown の記号があっても、見出しを壊さない。
-        let md = html_to_markdown("<title>*強調* と # 記号</title><p>本文</p>", &base()).unwrap();
+        let md = html_to_markdown("<title>*強調* と # 記号</title><p>本文</p>", Some(&base())).unwrap();
         assert!(md.starts_with("# \\*強調\\* と # 記号\n\n"), "{md}");
         // `<title>` が無い・空なら、何も足さない。
-        assert_eq!(html_to_markdown("<body><p>本文</p></body>", &base()).unwrap(), "本文");
-        assert_eq!(html_to_markdown("<head><title> </title></head><body><p>本文</p></body>", &base()).unwrap(), "本文");
+        assert_eq!(html_to_markdown("<body><p>本文</p></body>", Some(&base())).unwrap(), "本文");
+        assert_eq!(html_to_markdown("<head><title> </title></head><body><p>本文</p></body>", Some(&base())).unwrap(), "本文");
         // 大文字の `<TITLE>`、改行・空白の入った題名。
-        let md = html_to_markdown("<HEAD><TITLE>\n  二行\n  の題名 </TITLE></HEAD><BODY><P>本文</P></BODY>", &base()).unwrap();
+        let md = html_to_markdown("<HEAD><TITLE>\n  二行\n  の題名 </TITLE></HEAD><BODY><P>本文</P></BODY>", Some(&base())).unwrap();
         assert!(md.starts_with("# 二行 の題名\n\n"), "{md}");
     }
 
@@ -697,15 +1367,227 @@ mod tests {
     #[test]
     fn a_page_table_without_th_is_a_table_in_the_fetched_page_too() {
         let html = "<html><body><h1>給与</h1><table><tr><td>選手</td><td>年俸</td></tr><tr><td>A</td><td>10</td></tr></table></body></html>";
-        let md = html_to_markdown(html, &base()).unwrap();
+        let md = html_to_markdown(html, Some(&base())).unwrap();
         assert!(md.contains("| 選手") && md.contains("| A"), "{md}");
+    }
+
+    #[test]
+    fn a_saved_html_file_becomes_markdown_with_notes_and_a_base_from_the_save_comment() {
+        let html = "<!DOCTYPE html>\n<!-- saved from url=(0035)https://example.com/dir/page.html -->\n\
+            <html><head><meta charset=\"utf-8\"><title>保存したページ</title></head>\
+            <body><p>本文 <a href=\"../x\">リンク</a></p><img src=\"p.png\" alt=\"図\"></body></html>";
+        let md = file_to_markdown(html.as_bytes(), Lang::Ja).unwrap();
+        assert!(md.starts_with("> [!NOTE]\n"), "{md}");
+        assert!(md.contains("保存元: https://example.com/dir/page.html"), "{md}");
+        assert!(md.contains("# 保存したページ"), "{md}");
+        assert!(md.contains("[リンク](https://example.com/x)"), "{md}");
+        assert!(md.contains("![図](https://example.com/dir/p.png)"), "{md}");
+        assert!(md.contains("画像は取り込まず"), "{md}");
+    }
+
+    #[test]
+    fn a_saved_file_without_its_origin_says_relative_links_are_left_alone() {
+        let html = "<html><body><p><a href=\"/rel\">リンク</a></p></body></html>";
+        let md = file_to_markdown(html.as_bytes(), Lang::Ja).unwrap();
+        assert!(md.contains("保存元が分からないため") && md.contains("[リンク](/rel)"), "{md}");
+        // 絶対リンクだけなら、その注記は出ない（注記そのものも無い）。
+        let abs = "<html><body><p><a href=\"https://a.example/\">リンク</a></p></body></html>";
+        assert!(!file_to_markdown(abs.as_bytes(), Lang::Ja).unwrap().contains("[!NOTE]"));
+        // Shift-JIS（meta 宣言）は、読み方を注記する。
+        let mut sj = b"<html><head><meta charset=\"shift_jis\"></head><body><p>".to_vec();
+        sj.extend_from_slice(&encoding_rs::SHIFT_JIS.encode("日本語").0);
+        sj.extend_from_slice(b"</p></body></html>");
+        let md = file_to_markdown(&sj, Lang::Ja).unwrap();
+        assert!(md.contains("日本語") && md.contains("Shift_JIS として読みました"), "{md}");
+        // 空・大きすぎ
+        assert_eq!(file_to_markdown(b"<html><body></body></html>", Lang::Ja).unwrap_err(), NO_BODY);
+        assert_eq!(file_to_markdown(&vec![b' '; MAX_BYTES + 1], Lang::Ja).unwrap_err(), TOO_LARGE);
+    }
+
+    #[test]
+    fn saved_from_comments_are_read_only_when_they_are_http_urls() {
+        assert_eq!(saved_from_url("<!-- saved from url=(0022)https://a.example/x -->").unwrap().as_str(), "https://a.example/x");
+        assert!(saved_from_url("<!-- saved from url=(0014)file:///tmp/a -->").is_none());
+        assert!(saved_from_url("<html></html>").is_none());
+        assert!(saved_from_url("<!-- saved from url=(0000)").is_none());
+    }
+
+    #[test]
+    fn pasted_page_source_becomes_markdown_with_the_title_and_no_notes() {
+        let src = "<!DOCTYPE html><html><head><title>題名</title></head><body><ul><li>一</li></ul></body></html>";
+        let md = source_to_markdown(src).unwrap();
+        assert!(md.starts_with("# 題名\n\n- 一"), "{md}");
+        assert!(!md.contains("[!NOTE]"), "{md}");
+    }
+
+    #[test]
+    fn a_table_with_two_header_rows_keeps_the_column_names_and_loses_nothing() {
+        let html = "<table><thead><tr><th>グループ</th><th colspan=2>金額</th></tr><tr><th>選手</th><th>週給</th><th>年俸</th></tr></thead>\
+            <tbody><tr><td>A</td><td>1</td><td>2</td></tr></tbody><tfoot><tr><td>計</td><td>1</td><td>2</td></tr></tfoot></table>";
+        let md = fragment_to_markdown(html).unwrap();
+        let lines: Vec<&str> = md.lines().filter(|l| l.starts_with('|')).collect();
+        assert_eq!(lines[0], "| 選手 | 週給 | 年俸 |", "{md}");
+        // 数字だけの最後の列（年俸）は右そろえ。
+        assert_eq!(lines[1], "| --- | --- | ---: |", "{md}");
+        assert!(lines[2].starts_with("| グループ |") && lines[2].contains("金額"), "上の段は本文の先頭の行: {md}");
+        assert!(lines.iter().any(|l| l.starts_with("| A |")), "{md}");
+        // 数える
+        assert_eq!(promote_header_rows_counted(html).1, 1);
+        assert_eq!(promote_header_rows_counted("<table><tr><td>a</td></tr></table>").1, 0);
+        // thead が 1 行だけの表には触らない。
+        let one = "<table><thead><tr><th>見</th></tr></thead><tbody><tr><td>本</td></tr></tbody></table>";
+        assert_eq!(promote_header_rows(one), one);
+    }
+
+    #[test]
+    fn table_padding_is_squeezed_without_touching_code_or_escaped_pipes() {
+        let md = "- 項目\n\n  | 名前                  | メモ     |\n  | --------------------- | :------: |\n  | a\\|b                | x   y    |\n\n```\n|   a   |   b   |\n```\n";
+        let out = compact_tables(md);
+        assert!(out.contains("  | 名前 | メモ |\n  | --- | :---: |\n  | a\\|b | x y |"), "{out}");
+        assert!(out.contains("|   a   |   b   |"), "コードブロックの中はそのまま: {out}");
+        assert_eq!(compact_tables("普通の文 | と縦線"), "普通の文 | と縦線");
+    }
+
+    #[test]
+    fn a_header_that_spans_columns_is_padded_so_it_sits_over_the_right_columns() {
+        let html = "<table><thead><tr><th></th><th colspan=2>給与</th><th colspan=\"2\">賞与</th></tr>\
+            <tr><th>選手</th><th>週</th><th>年</th><th>週</th><th>年</th></tr></thead>\
+            <tbody><tr><td>A</td><td>1</td><td>2</td><td>3</td><td>4</td></tr></tbody></table>";
+        let md = fragment_to_markdown(html).unwrap();
+        let rows: Vec<&str> = md.lines().filter(|l| l.starts_with('|')).collect();
+        assert_eq!(rows[0], "| 選手 | 週 | 年 | 週 | 年 |", "{md}");
+        // 上の段: 空 | 給与 | 空 | 賞与 | 空（またがる分の空のセルを補う）。5 列に揃う。
+        assert_eq!(rows[2], "|  | 給与 |  | 賞与 |  |", "{md}");
+        assert!(rows.iter().all(|r| r.matches('|').count() == 6), "全行 5 列: {md}");
+        // 値が 1・巨大・壊れた colspan
+        assert_eq!(colspan_of("<td>"), 1);
+        assert_eq!(colspan_of("<td colspan=3>"), 3);
+        assert_eq!(colspan_of("<td colspan='4' class=x>"), 4);
+        assert_eq!(colspan_of("<td colspan=999999>"), 100);
+        assert_eq!(colspan_of("<td colspan=abc>"), 1);
+        assert_eq!(colspan_of("<td colspan=0>"), 1);
+        // 表の外のセルや、入れ子の表には触らない。
+        let nested = "<table><tr><td colspan=2><table><tr><td colspan=3>x</td></tr></table></td></tr></table>";
+        assert_eq!(expand_colspans(nested), nested);
+    }
+
+    #[test]
+    fn columns_of_numbers_are_right_aligned_and_the_rest_are_not() {
+        let md = "| 選手 | 年俸 | 契約 | 年数 |\n| --- | --- | --- | --- |\n| A | £ 5,850,000 | Dec 5, 2026 | 2 |\n| B | £ 1,560,000 | Dec 4, 2026 | 6 |\n| C | -1,000 | 2026-12-08 | 3 |\n";
+        let out = compact_tables(md);
+        assert!(out.contains("| --- | ---: | --- | ---: |"), "{out}");
+        // 数字のセルは 8 割以上。見出しのような文字が 1 個混ざるだけなら右そろえのまま。
+        let mixed = "| 項 | 値 |\n| --- | --- |\n| 説明 | 注 |\n| a | 1 |\n| b | 2 |\n| c | 3 |\n| d | 4 |\n| e | 5 |\n";
+        assert!(compact_tables(mixed).contains("| --- | ---: |"), "{}", compact_tables(mixed));
+        // 2 個未満・半分が文字なら右そろえにしない。左右を指定済みの列は尊重する。
+        assert!(compact_tables("| a |\n| --- |\n| 1 |\n").contains("| --- |"));
+        assert!(!compact_tables("| a |\n| --- |\n| 1 |\n").contains("---:"));
+        assert!(compact_tables("| a | b |\n| :--- | :---: |\n| x | y |\n").contains("| :--- | :---: |"));
+        // 数字の判定
+        for n in ["1", "£ 90,000", "-1,000", "12.5%", "(1,000)", "¥ 1,000"] {
+            assert!(is_numeric_cell(n), "{n}");
+        }
+        for n in ["", "Dec 5, 2026", "2026-12-08", "03-1234", "abc", "1a", "-"] {
+            assert!(!is_numeric_cell(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn only_the_main_element_is_used_and_menus_and_footers_are_left_out() {
+        let html = "<html><head><title>T</title></head><body><nav><ul><li><a href=\"/x\">メニュー</a></li></ul></nav>\
+            <main><h1>本題</h1><p>本文</p><footer>記事のフッター</footer></main><footer>サイトのフッター</footer></body></html>";
+        let c = convert_page(html, None).unwrap();
+        assert!(c.md.contains("# 本題") && c.md.contains("本文"), "{}", c.md);
+        assert!(!c.md.contains("メニュー") && !c.md.contains("サイトのフッター") && !c.md.contains("記事のフッター"), "{}", c.md);
+        assert!(c.used_main && c.skipped_chrome);
+        // main が無ければ、全体（nav と footer は除く）。
+        let c = convert_page("<body><nav>メニュー</nav><p>本文</p><footer>下</footer></body>", None).unwrap();
+        assert_eq!(c.md, "本文");
+        assert!(!c.used_main && c.skipped_chrome);
+        // 空の main・入れ子の main
+        assert!(main_inner("<main> </main>").is_none());
+        assert_eq!(main_inner("<main>a<main>b</main>c</main>"), Some("a<main>b</main>c"));
+        assert!(main_inner("<main>閉じない").is_none());
+        // 貼り付け（選んだ範囲）は nav も footer も落とさない。
+        assert!(fragment_to_markdown("<nav><a href=\"/\">選んだ</a></nav>").unwrap().contains("選んだ"));
+    }
+
+    #[test]
+    fn select_boxes_leave_no_option_text_in_a_converted_page() {
+        let html = "<table><thead><tr><th>期限<select><option>2027</option><option>2028</option></select></th><th>名</th></tr></thead><tbody><tr><td>1</td><td>A</td></tr></tbody></table>";
+        let c = convert_page(&format!("<body><main>{html}</main></body>"), None).unwrap();
+        assert!(c.md.contains("| 期限 | 名 |") && !c.md.contains("2027"), "{}", c.md);
+        assert!(c.skipped_chrome);
+    }
+
+    #[test]
+    fn parts_the_page_does_not_show_are_dropped_with_their_contents() {
+        let html = "<body><main><div class=\"modal fade\"><p>ログイン</p><div><p>入れ子</p></div></div>\
+            <p>本文</p><div hidden><p>隠し属性</p></div><span aria-hidden=\"true\">★</span>\
+            <div style=\"color:red; display: none\">消す</div><ul class=\"dropdown-menu\"><li>メニュー</li></ul>\
+            <div class=\"d-none\">小さい画面にだけ無い</div><div class=\"d-none d-md-block\"><p>広い画面では出る</p></div>\
+            <div class=\"collapse\">閉じている</div><div class=\"collapse show\">開いている</div>\
+            <input type=\"hidden\" name=\"t\" value=\"x\"><br/><script>var s='<div hidden>';</script><p>末尾</p></main></body>";
+        let (out, n) = strip_hidden(html);
+        assert_eq!(n, 7, "{out}");
+        for gone in ["ログイン", "入れ子", "隠し属性", "★", "消す", "メニュー", "小さい画面", "閉じている"] {
+            assert!(!out.contains(gone), "{gone}: {out}");
+        }
+        for kept in ["本文", "広い画面では出る", "開いている", "末尾", "type=\"hidden\"", "var s="] {
+            assert!(out.contains(kept), "{kept}: {out}");
+        }
+        // 閉じていない要素・属性の名前の一部（`hiddenness`）・本文中の語は触らない。
+        let odd = "<div hidden>閉じない<p>本文</p>";
+        assert_eq!(strip_hidden(odd), (odd.to_string(), 0));
+        let word = "<p data-hiddenness=\"1\" class=\"modality\">hidden modal</p>";
+        assert_eq!(strip_hidden(word).1, 0);
+        // 変換全体でも効く。数は注記に出る。
+        let c = convert_page(html, None).unwrap();
+        assert!(c.md.contains("本文") && !c.md.contains("ログイン") && c.hidden_removed == 7, "{}", c.md);
+        assert!(conversion_notes(&c, true).iter().any(|n| n.contains("画面には出ない部分") && n.contains('7')));
+        // 貼り付けた選択範囲には触らない（画面に出ていたものだけが選ばれているため）。
+        assert!(fragment_to_markdown("<div hidden>選んだ</div>").unwrap().contains("選んだ"));
+    }
+
+    #[test]
+    fn inline_runs_get_a_space_but_code_is_left_alone() {
+        assert_eq!(space_inline_runs("<span>for</span><span>Spotrac</span>"), "<span>for</span> <span>Spotrac</span>");
+        assert_eq!(space_inline_runs("<strong>太</strong><a href=\"/x\">リンク</a>"), "<strong>太</strong> <a href=\"/x\">リンク</a>");
+        let code = "<pre><span>def</span><span>x</span></pre><code><b>a</b><i>b</i></code>";
+        assert_eq!(space_inline_runs(code), code);
+        // 閉じタグの後が文字なら、何も足さない。
+        assert_eq!(space_inline_runs("<b>a</b>b"), "<b>a</b>b");
+        assert_eq!(space_inline_runs("</"), "</");
+        // pre の後ろでは、また足す。
+        assert!(space_inline_runs("<pre>x</pre><span>a</span><span>b</span>").ends_with("<span>a</span> <span>b</span>"));
+    }
+
+    #[test]
+    fn images_without_a_description_are_dropped_and_the_rest_stay() {
+        let md = "[ ![](<./a b/logo.svg>) ](https://x.example/) 本文 ![](x.png \"t\") ![図](keep.png)\n\n- ![](icon.svg)\n\n```\n![](in-code.png)\n```\n";
+        let (out, n) = drop_decorative_images(md);
+        assert_eq!(n, 3, "{out}");
+        assert!(out.contains("本文") && out.contains("![図](keep.png)"), "{out}");
+        assert!(!out.contains("logo.svg") && !out.contains("x.png") && !out.contains("icon.svg"), "{out}");
+        assert!(!out.contains("](https://x.example/)"), "画像だけだったリンクは残さない: {out}");
+        assert!(out.contains("![](in-code.png)"), "コードブロックの中はそのまま: {out}");
+        assert_eq!(drop_decorative_images("画像なし").1, 0);
+    }
+
+    #[test]
+    fn saved_from_reads_urls_that_contain_hyphens() {
+        let u = "https://www.capology.com/uk/premier-league/contract-extensions/";
+        let html = format!("<!DOCTYPE html>\n<!-- saved from url=({:04}){u} -->\n<html>", u.len());
+        assert_eq!(saved_from_url(&html).unwrap().as_str(), u);
+        // 数字が合わなくても、空白までを URL と見る。
+        assert_eq!(saved_from_url(&format!("<!-- saved from url=(0001){u} -->")).unwrap().as_str(), u);
     }
 
     #[test]
     fn tables_and_code_survive() {
         let html = "<table><thead><tr><th>言語</th><th>年</th></tr></thead><tbody><tr><td>Rust</td><td>2010</td></tr></tbody></table>\
             <pre><code>let x = 1;\n</code></pre>";
-        let md = html_to_markdown(html, &base()).unwrap();
+        let md = html_to_markdown(html, Some(&base())).unwrap();
         assert!(md.contains("| 言語") && md.contains("| Rust"), "{md}");
         assert!(md.contains("let x = 1;"), "{md}");
     }
@@ -728,8 +1610,8 @@ mod tests {
     #[test]
     fn an_empty_body_is_reported_not_shown_as_a_blank_document() {
         let spa = "<html><head><title>app</title></head><body><div id=\"root\"></div><script>render()</script></body></html>";
-        assert_eq!(html_to_markdown(spa, &base()).unwrap_err(), NO_BODY);
-        assert_eq!(html_to_markdown("", &base()).unwrap_err(), NO_BODY);
+        assert_eq!(html_to_markdown(spa, Some(&base())).unwrap_err(), NO_BODY);
+        assert_eq!(html_to_markdown("", Some(&base())).unwrap_err(), NO_BODY);
     }
 
     fn fetched(html: &str, final_url: &str) -> Fetched {

@@ -11,6 +11,8 @@ import {
   replaceIfUnchanged,
   htmlWorthConverting,
   insertBlock,
+  isHtmlDocumentSource,
+  insideCodeFence,
   insertHr,
   listContinue,
   listIndent,
@@ -709,5 +711,41 @@ describe('insertBlock', () => {
 
   it('replaces the selection', () => {
     expect(insertBlock(sel('aXYb', 1, 3), 'Z').text).toBe('aZb');
+  });
+});
+
+describe('isHtmlDocumentSource', () => {
+  it('recognises a whole HTML document', () => {
+    expect(isHtmlDocumentSource('<!DOCTYPE html>\n<html><body></body></html>')).toBe(true);
+    expect(isHtmlDocumentSource('  \n<html lang="ja"><head></head></html>')).toBe(true);
+    expect(isHtmlDocumentSource('<html>\n<body><p>x</p></body>\n</html>')).toBe(true);
+  });
+
+  it('leaves snippets, prose and non-HTML alone', () => {
+    for (const t of [
+      '',
+      '<div>snippet</div>',
+      '<p>one paragraph</p>',
+      'text before <html></html>',
+      '<!doctype html>',          // 閉じタグが無い（断片）
+      '<htmlish></htmlish>',
+      '# heading\n\n<html></html>',
+    ]) {
+      expect(isHtmlDocumentSource(t), t).toBe(false);
+    }
+  });
+});
+
+describe('insideCodeFence', () => {
+  const doc = 'a\n```html\n<div>\n```\nb';
+  it('is true only between an opening and a closing fence', () => {
+    expect(insideCodeFence(doc, doc.indexOf('<div>'))).toBe(true);
+    expect(insideCodeFence(doc, 0)).toBe(false);
+    expect(insideCodeFence(doc, doc.length)).toBe(false);
+    expect(insideCodeFence('~~~\nx', 5)).toBe(true);
+    // 開いたままの囲みの中
+    expect(insideCodeFence('```\nunclosed', 12)).toBe(true);
+    // 行の途中の ``` は囲みではない
+    expect(insideCodeFence('a ``` b\nc', 9)).toBe(false);
   });
 });

@@ -100,6 +100,8 @@ import {
   replaceIfUnchanged,
   htmlWorthConverting,
   insertBlock,
+  isHtmlDocumentSource,
+  insideCodeFence,
   type WbsOptions,
   type Sel,
 } from './editor-ops';
@@ -2696,7 +2698,7 @@ async function openFile(path: string, opts: { recent?: boolean } = {}) {
     // 白紙を黙って見せるのが最悪なので、理由の方を出す。
     const reason = String(e);
     // 変換は通ったのに中身が空、を「開けませんでした」と混ぜない。
-    statusPath.textContent = reason.includes('empty-conversion')
+    statusPath.textContent = reason.includes('empty-conversion') || reason.includes('no-body')
       ? t('importEmpty')
       : reason.includes('not-a-table')
         ? t('importNotTable')
@@ -3560,12 +3562,12 @@ async function pasteImage(file: File, docPath: string) {
 // (htmd, no network) and put where the caret is. If the conversion fails the plain text is
 // pasted instead, so a paste is never lost. The caret is read when the conversion finishes,
 // not when the paste started, so a few keystrokes typed meanwhile do not get overwritten.
-async function pasteHtml(html: string, plain: string) {
+async function pasteHtml(html: string, plain: string, command = 'paste_html_to_markdown') {
   const doc = active;
   let md: string;
   let converted = true;
   try {
-    md = await invoke<string>('paste_html_to_markdown', { html });
+    md = await invoke<string>(command, { html });
   } catch {
     md = plain;
     converted = false;
@@ -3614,6 +3616,14 @@ function onEditorPaste(e: ClipboardEvent): boolean {
     return true;
   }
   if (pasteHtmlEnabled(localStorage.getItem(PASTE_HTML_KEY)) && Date.now() > plainPasteUntil) {
+    // A whole HTML document pasted as text ("View Page Source" → copy) comes first: the
+    // clipboard may also hold a rendered copy of the source view, which would convert to nonsense.
+    // Inside a code block it is left as typed (someone writing about HTML).
+    const text = e.clipboardData?.getData('text/plain') ?? '';
+    if (isHtmlDocumentSource(text) && !insideCodeFence(editor.value, editor.selectionStart)) {
+      void pasteHtml(text, text, 'paste_html_source_to_markdown');
+      return true;
+    }
     const html = e.clipboardData?.getData('text/html') ?? '';
     if (htmlWorthConverting(html)) {
       void pasteHtml(html, e.clipboardData?.getData('text/plain') ?? '');

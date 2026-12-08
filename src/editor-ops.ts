@@ -278,6 +278,24 @@ export function htmlWorthConverting(html: string): boolean {
 }
 
 /**
+ * Whether pasted *text* is a whole HTML document (what "View Page Source" copies): it starts
+ * with `<!doctype html` or `<html`. A snippet such as `<div>…</div>` is not — people paste those
+ * into documents about HTML on purpose, and they must stay as typed.
+ */
+export function isHtmlDocumentSource(text: string): boolean {
+  return /^\s*(<!doctype\s+html|<html[\s>])/i.test(text) && text.includes('</');
+}
+
+/** Whether `pos` is inside a fenced code block (an odd number of ``` / ~~~ lines before it). */
+export function insideCodeFence(text: string, pos: number): boolean {
+  let fences = 0;
+  for (const line of text.slice(0, pos).split('\n')) {
+    if (/^\s{0,3}(```|~~~)/.test(line)) fences++;
+  }
+  return fences % 2 === 1;
+}
+
+/**
  * Put converted Markdown where the selection is, caret just after it. A single line goes
  * in as it is. Several lines are blocks (headings, lists, tables), which need a blank line
  * from the paragraph around them — pasted into the middle of a line they would otherwise

@@ -13,8 +13,10 @@ export const SUPPORTED = ['md', 'markdown', 'txt'];
  * shapes that are a table (the Rust side refuses the rest with a reason). Those
  * convert without guessing (see the Rust side for what the others look like, and
  * why CSV / TSV / JSON are read by our own code rather than anydoc).
+ * A saved web page (`.html` / `.htm`) is admitted too: its structure (headings, lists,
+ * tables, links) survives, its look does not.
  */
-export const IMPORTABLE = ['docx', 'csv', 'tsv', 'json'];
+export const IMPORTABLE = ['docx', 'csv', 'tsv', 'json', 'html', 'htm'];
 
 function ext(path: string): string {
   return (path.split('.').pop() || '').toLowerCase();

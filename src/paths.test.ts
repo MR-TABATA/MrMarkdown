@@ -38,6 +38,10 @@ describe('isImportable', () => {
     expect(isImportable('a.csv')).toBe(true);
     expect(isImportable('a.TSV')).toBe(true);
     expect(isImportable('/x/y/data.json')).toBe(true);
+    expect(isImportable('page.html')).toBe(true);
+    expect(isImportable('Page.HTM')).toBe(true);
+    expect(isImportable('a.mhtml')).toBe(false);
+    expect(isImportable('a.webarchive')).toBe(false);
     expect(isImportable('a.jsonl')).toBe(false);
     expect(isImportable('a.xlsx')).toBe(false);
     for (const e of ['csv', 'tsv', 'json']) expect(IMPORTABLE).toContain(e);
