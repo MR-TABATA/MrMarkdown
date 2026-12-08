@@ -37,7 +37,7 @@ import {
   adoptFolderRoot,
   rootsCover,
 } from './sheets';
-import { fetchErrorKey } from './web-import';
+import { fetchErrorKey, importErrorKey, tableErrorKey } from './web-import';
 import { PASTE_HTML_KEY, pasteHtmlEnabled, UPDATE_CHECK_KEY, isSignatureError, launchCheckEnabled, shouldAnnounce } from './updates';
 import {
   docTemplate,
@@ -98,9 +98,9 @@ import {
   decodeText,
   tableSource,
   replaceIfUnchanged,
-  htmlWorthConverting,
+  pasteRoute,
+  convertForPaste,
   insertBlock,
-  isHtmlDocumentSource,
   insideCodeFence,
   type WbsOptions,
   type Sel,
@@ -2698,13 +2698,8 @@ async function openFile(path: string, opts: { recent?: boolean } = {}) {
     // 白紙を黙って見せるのが最悪なので、理由の方を出す。
     const reason = String(e);
     // 変換は通ったのに中身が空、を「開けませんでした」と混ぜない。
-    statusPath.textContent = reason.includes('empty-conversion') || reason.includes('no-body')
-      ? t('importEmpty')
-      : reason.includes('not-a-table')
-        ? t('importNotTable')
-        : reason.includes('too-large')
-          ? t('importTooLarge')
-          : t('openFailed', { e: reason });
+    const failure = importErrorKey(reason);
+    statusPath.textContent = t(failure.key, failure.params);
     return;
   }
   const mtime = imported ? 0 : await invoke<number>('file_mtime', { path }).catch(() => 0);
@@ -3564,15 +3559,14 @@ async function pasteImage(file: File, docPath: string) {
 // not when the paste started, so a few keystrokes typed meanwhile do not get overwritten.
 async function pasteHtml(html: string, plain: string, command = 'paste_html_to_markdown') {
   const doc = active;
-  let md: string;
-  let converted = true;
-  try {
-    md = await invoke<string>(command, { html });
-  } catch {
-    md = plain;
-    converted = false;
+  const { md, converted } = await convertForPaste(() => invoke<string>(command, { html }), plain);
+  if (md === '') return;
+  if (!doc || active !== doc) {
+    // 変換のあいだに文書が切り替わった。古い文書へは書かず、黙って捨てもしない。
+    statusbar.hidden = false;
+    statusPath.textContent = t('pasteDropped');
+    return;
   }
-  if (!doc || active !== doc || md === '') return;
   const s: Sel = { text: editor.value, start: editor.selectionStart, end: editor.selectionEnd };
   const r = insertBlock(s, md);
   replaceEditorText(r.text, r.start, r.end);
@@ -3615,18 +3609,25 @@ function onEditorPaste(e: ClipboardEvent): boolean {
     replaceEditorText(r.text, r.start, r.end);
     return true;
   }
-  if (pasteHtmlEnabled(localStorage.getItem(PASTE_HTML_KEY)) && Date.now() > plainPasteUntil) {
+  {
     // A whole HTML document pasted as text ("View Page Source" → copy) comes first: the
     // clipboard may also hold a rendered copy of the source view, which would convert to nonsense.
     // Inside a code block it is left as typed (someone writing about HTML).
     const text = e.clipboardData?.getData('text/plain') ?? '';
-    if (isHtmlDocumentSource(text) && !insideCodeFence(editor.value, editor.selectionStart)) {
+    const html = e.clipboardData?.getData('text/html') ?? '';
+    const route = pasteRoute({
+      enabled: pasteHtmlEnabled(localStorage.getItem(PASTE_HTML_KEY)),
+      plainKey: Date.now() <= plainPasteUntil,
+      text,
+      html,
+      inCodeFence: insideCodeFence(editor.value, editor.selectionStart),
+    });
+    if (route === 'source') {
       void pasteHtml(text, text, 'paste_html_source_to_markdown');
       return true;
     }
-    const html = e.clipboardData?.getData('text/html') ?? '';
-    if (htmlWorthConverting(html)) {
-      void pasteHtml(html, e.clipboardData?.getData('text/plain') ?? '');
+    if (route === 'rich') {
+      void pasteHtml(html, text);
       return true;
     }
   }
@@ -4037,7 +4038,7 @@ async function selectionToTable() {
     markdown = await invoke<string>('table_from_text', { text: src.text, lang: getLang() });
   } catch (e) {
     statusbar.hidden = false;
-    statusPath.textContent = String(e).includes('already-a-table') ? t('textToTableAlready') : t('textToTableNone');
+    statusPath.textContent = t(tableErrorKey(String(e)));
     return;
   }
   // 変換を待つあいだに編集が進んだら、古い位置へ書き戻さない（replaceIfUnchanged が null を返す）。

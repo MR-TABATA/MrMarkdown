@@ -1089,9 +1089,9 @@ pub fn file_to_markdown(bytes: &[u8], lang: Lang) -> Result<String, String> {
     notes.extend(conversion_notes(&converted, ja));
     if body.contains("![") {
         notes.push(if ja {
-            "画像は取り込まず、URL のまま残しています".to_string()
+            "画像は取り込まず、URL のまま残しています（開いた文書のプレビューは、その URL を読みに行きます）".to_string()
         } else {
-            "Images were not imported; they stay as URLs".to_string()
+            "Images were not imported; they stay as URLs (the preview of the opened document loads those URLs)".to_string()
         });
     }
     let mut out = callout(lang, &notes);
@@ -1152,9 +1152,9 @@ fn page(fetched: &Fetched, start: &Url, secs: u64, lang: Lang) -> Result<String,
     notes.extend(conversion_notes(&converted, ja));
     if body.contains("![") {
         notes.push(if ja {
-            "画像は取得せず、URL のまま残しています".to_string()
+            "画像は取得せず、URL のまま残しています（開いた文書のプレビューは、その URL を読みに行きます）".to_string()
         } else {
-            "Images were not fetched; they stay as URLs".to_string()
+            "Images were not fetched; they stay as URLs (the preview of the opened document loads those URLs)".to_string()
         });
     }
     let mut out = callout(lang, &notes);
@@ -1630,7 +1630,7 @@ mod tests {
         assert!(md.starts_with("> [!NOTE]\n"), "{md}");
         assert!(md.contains("取得元: https://example.com/start（2025-12-08 に取得）"), "{md}");
         assert!(md.contains("転送先: https://example.com/final"), "{md}");
-        assert!(md.contains("画像は取得せず、URL のまま残しています"), "{md}");
+        assert!(md.contains("画像は取得せず、URL のまま残しています（開いた文書のプレビューは"), "{md}");
         assert!(md.contains("![図](https://example.com/p.png)"), "{md}");
         let en = page(&f, &start, 1_765_195_200, Lang::En).unwrap();
         assert!(en.contains("Source: https://example.com/start (fetched 2025-12-08)"), "{en}");

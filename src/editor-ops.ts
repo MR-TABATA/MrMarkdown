@@ -660,6 +660,33 @@ export interface WbsOptions {
   gantt: boolean;
 }
 
+/** 貼り付けを、どう扱うか。順序は「ソース貼り付け → リッチ HTML → 通常」。設定オフ・⌘⇧V 直後・（ソースは）コードブロックの中では、変換しない。 */
+export type PasteRoute = 'source' | 'rich' | 'default';
+export function pasteRoute(o: {
+  enabled: boolean;
+  plainKey: boolean;
+  text: string;
+  html: string;
+  inCodeFence: boolean;
+}): PasteRoute {
+  if (!o.enabled || o.plainKey) return 'default';
+  if (isHtmlDocumentSource(o.text) && !o.inCodeFence) return 'source';
+  if (htmlWorthConverting(o.html)) return 'rich';
+  return 'default';
+}
+
+/** 変換を呼び、失敗したら文字（plain）をそのまま返す。貼り付けた内容を、黙って失わないため。 */
+export async function convertForPaste(
+  convert: () => Promise<string>,
+  plain: string
+): Promise<{ md: string; converted: boolean }> {
+  try {
+    return { md: await convert(), converted: true };
+  } catch {
+    return { md: plain, converted: false };
+  }
+}
+
 export const WBS_DEFAULTS: WbsOptions = {
   depth: 2, ids: true, start: null, table: false, gantt: false,
 };

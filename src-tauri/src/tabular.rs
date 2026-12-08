@@ -247,6 +247,33 @@ fn looks_swallowed(field: &str, delimiter: u8, header_len: usize) -> bool {
     field.split('\n').skip(1).any(|l| l.split(delimiter as char).count() >= need)
 }
 
+/// 最後のレコードを読み終えたとき、引用符が開いたままか。フィールドの先頭の `"` で開き、`""` は文字としての引用符、
+/// 単独の `"` で閉じる。行末の文字では判定しない（`"東京\n都内",1000` のように、閉じたあとに別の列が続くため）。
+fn ends_inside_quote(raw: &str, delimiter: u8) -> bool {
+    let mut in_quote = false;
+    let mut at_field_start = true;
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quote {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                } else {
+                    in_quote = false;
+                }
+            }
+        } else if c == '"' && at_field_start {
+            in_quote = true;
+            at_field_start = false;
+        } else if c == delimiter as char || c == '\n' || c == '\r' {
+            at_field_start = true;
+        } else {
+            at_field_start = false;
+        }
+    }
+    in_quote
+}
+
 fn build(text: &str, encoding: Encoding, delimiter: u8, lang: Lang) -> Result<String, String> {
     let mut reader = ReaderBuilder::new()
         .has_headers(false)
@@ -326,10 +353,10 @@ fn build(text: &str, encoding: Encoding, delimiter: u8, lang: Lang) -> Result<St
     }
 
     // 引用符が閉じていないと、そこから後ろが 1 つのセルになる。(1) 途中のレコード: セルの続きの行が
-    // 見出しと同じ列数に分かれるなら疑う。(2) 最後のレコード: 閉じた複数行のセルは末尾が `"` で終わる。
+    // 見出しと同じ列数に分かれるなら疑う。(2) 最後のレコード: 読み終えた時点で引用符が開いたままなら疑う（`ends_inside_quote`）。
     if let Some((line, byte, true)) = last {
         let raw = text.get(byte as usize..).unwrap_or("");
-        if !raw.trim_end().ends_with('"') && !swallowed.contains(&line) {
+        if ends_inside_quote(raw, delimiter) && !swallowed.contains(&line) {
             swallowed.push(line);
         }
     }
@@ -471,6 +498,34 @@ mod tests {
         let src = "名前,備考\n田中,東京\n高橋,\"福岡\n山田,札幌\n";
         let md = to_markdown(src.as_bytes(), false, Lang::Ja).unwrap();
         assert!(md.contains("3 行目: 引用符が閉じていない可能性があります"), "{md}");
+    }
+
+    #[test]
+    fn a_closed_multiline_cell_in_a_middle_column_of_the_last_row_is_not_flagged() {
+        let src = "名前,住所,金額\n田中,東京,1\n高橋,\"福岡\n市内\",1000\n";
+        let md = to_markdown(src.as_bytes(), false, Lang::Ja).unwrap();
+        assert!(!md.contains("引用符が閉じていない"), "{md}");
+        // 開いたままなら、今までどおり出す。
+        let open = "名前,住所,金額\n田中,東京,1\n高橋,\"福岡\n市内,1000\n";
+        assert!(to_markdown(open.as_bytes(), false, Lang::Ja).unwrap().contains("引用符が閉じていない"));
+    }
+
+    #[test]
+    fn the_quote_state_at_the_end_of_a_record() {
+        for (raw, open) in [
+            ("a,\"b\"", false),
+            ("a,\"b\",c", false),
+            ("a,\"b\nc\",1000\n", false),
+            ("a,\"b\"\"c\"", false),
+            ("a,\"b\"\"", true),
+            ("a,\"b\nc", true),
+            ("5\" pipe,x", false),
+            ("\"x", true),
+            ("", false),
+        ] {
+            assert_eq!(ends_inside_quote(raw, b','), open, "{raw:?}");
+        }
+        assert!(!ends_inside_quote("a\t\"b\tc\"\td", b'\t'));
     }
 
     #[test]

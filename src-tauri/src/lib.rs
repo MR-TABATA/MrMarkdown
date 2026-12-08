@@ -54,6 +54,12 @@ const MAX_TABLE_BYTES: u64 = 50 * 1024 * 1024;
 /// 上限を超えたファイル（`MAX_TABLE_BYTES`）を断るときの理由。画面が文言に直す。
 const TOO_LARGE: &str = "too-large";
 
+/// 重い変換（最大 50 MB の読み込み・解析・Markdown 化）を、画面を動かすスレッドの外で行う。
+/// `async` でない Tauri のコマンドはメインスレッドで動き、数十 MB のファイルで窓が固まるため。
+async fn off_main_thread<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("convert-failed:{e}"))?
+}
+
 /// URL のページを取得して Markdown にする（本人が URL を入れたときだけ呼ばれる）。
 /// 公開アドレス以外へは接続しない。理由は `webpage` の定数（`blocked-address` など）で返し、画面が文言に直す。
 #[tauri::command]
@@ -64,14 +70,14 @@ async fn fetch_page(url: String, lang: Option<String>) -> Result<String, String>
 /// 貼り付けた HTML（Web ページ・Word・Excel などのコピー）を Markdown にする。通信しない。
 /// 失敗しても貼り付けは止めない（画面が、文字だけを貼る）。
 #[tauri::command]
-fn paste_html_to_markdown(html: String) -> Result<String, String> {
-    webpage::fragment_to_markdown(&html)
+async fn paste_html_to_markdown(html: String) -> Result<String, String> {
+    off_main_thread(move || webpage::fragment_to_markdown(&html)).await
 }
 
 /// 貼り付けた HTML 文書のソース（「ページのソースを表示」からのコピー）を Markdown にする。通信しない。
 #[tauri::command]
-fn paste_html_source_to_markdown(html: String) -> Result<String, String> {
-    webpage::source_to_markdown(&html)
+async fn paste_html_source_to_markdown(html: String) -> Result<String, String> {
+    off_main_thread(move || webpage::source_to_markdown(&html)).await
 }
 
 /// A conversion that reported success but produced nothing. Belt and braces —
@@ -196,7 +202,21 @@ fn is_importable(path: &str) -> bool {
 /// Convert a document to Markdown for reading. The caller opens the result as an
 /// *untitled* document, so it can be saved as `.md` but never over the original.
 #[tauri::command]
-fn convert_file(path: String, lang: Option<String>) -> Result<String, String> {
+async fn convert_file(path: String, lang: Option<String>) -> Result<String, String> {
+    off_main_thread(move || convert_file_blocking(&path, lang.as_deref())).await
+}
+
+/// 表の形式のファイルの大きさの検査。ちょうど上限は通し、1 バイトでも超えたら断る。
+fn check_table_size(size: u64) -> Result<(), String> {
+    if size > MAX_TABLE_BYTES {
+        Err(TOO_LARGE.to_string())
+    } else {
+        Ok(())
+    }
+}
+
+fn convert_file_blocking(path: &str, lang: Option<&str>) -> Result<String, String> {
+    let path = path.to_string();
     if !is_importable(&path) {
         return Err("Unsupported file type".to_string());
     }
@@ -208,11 +228,9 @@ fn convert_file(path: String, lang: Option<String>) -> Result<String, String> {
     // 表の形式は自前で読む（理由は IMPORTABLE_EXTENSIONS のコメント）。注記の言葉は画面の言語に合わせる。
     if ext == "csv" || ext == "tsv" || ext == "json" || ext == "html" || ext == "htm" {
         let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-        if size > MAX_TABLE_BYTES {
-            return Err(TOO_LARGE.to_string());
-        }
+        check_table_size(size)?;
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        let lang = tabular::Lang::from_code(lang.as_deref());
+        let lang = tabular::Lang::from_code(lang);
         return if ext == "json" {
             jsontable::to_markdown(&bytes, lang)
         } else if ext == "html" || ext == "htm" {
@@ -231,8 +249,8 @@ fn convert_file(path: String, lang: Option<String>) -> Result<String, String> {
 /// クリップボードのテキストを表にする（ツールバーの「貼り付けを表に」）。
 /// 表にできない内容は `not-a-table`、空は `empty-conversion` を返し、画面が理由を出す。
 #[tauri::command]
-fn table_from_text(text: String, lang: Option<String>) -> Result<String, String> {
-    tabular::from_clipboard(&text, tabular::Lang::from_code(lang.as_deref()))
+async fn table_from_text(text: String, lang: Option<String>) -> Result<String, String> {
+    off_main_thread(move || tabular::from_clipboard(&text, tabular::Lang::from_code(lang.as_deref()))).await
 }
 
 #[tauri::command]
@@ -1303,7 +1321,7 @@ mod tests {
     /// 変換できない形式を渡したら、変換を試みずに断る。
     #[test]
     fn convert_file_rejects_unsupported() {
-        assert!(convert_file("a.md".to_string(), None).is_err());
+        assert!(convert_file_blocking("a.md", None).is_err());
     }
 
     /// 拡張子ごとの振り分け: `.csv` と `.tsv` は Shift-JIS でも化けず、注記が付く。`.json` は表になる。
@@ -1320,14 +1338,14 @@ mod tests {
         std::fs::write(&tsv, sjis("名前\t金額\n田中\t1000\n")).unwrap();
         std::fs::write(&json, r#"[{"name":"田中","age":30}]"#).unwrap();
 
-        let c = convert_file(csv.to_string_lossy().into_owned(), Some("ja".into())).unwrap();
+        let c = convert_file_blocking(&csv.to_string_lossy(), Some("ja")).unwrap();
         assert!(c.contains("| 田中 | 1000 |") && c.contains("Shift-JIS として読みました"), "{c}");
-        let t = convert_file(tsv.to_string_lossy().into_owned(), Some("ja".into())).unwrap();
+        let t = convert_file_blocking(&tsv.to_string_lossy(), Some("ja")).unwrap();
         assert!(t.contains("| 田中 | 1000 |") && t.contains("Shift-JIS として読みました"), "{t}");
-        let j = convert_file(json.to_string_lossy().into_owned(), Some("ja".into())).unwrap();
+        let j = convert_file_blocking(&json.to_string_lossy(), Some("ja")).unwrap();
         assert!(j.contains("| name | age |") && j.contains("| 田中 | 30 |"), "{j}");
         // 画面の言語が英語なら、注記も英語。
-        let e = convert_file(csv.to_string_lossy().into_owned(), Some("en".into())).unwrap();
+        let e = convert_file_blocking(&csv.to_string_lossy(), Some("en")).unwrap();
         assert!(e.contains("Read as Shift-JIS"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1341,7 +1359,7 @@ mod tests {
         for name in ["p.html", "p.HTM"] {
             let f = dir.join(name);
             std::fs::write(&f, html).unwrap();
-            let md = convert_file(f.to_string_lossy().into_owned(), Some("ja".into())).unwrap();
+            let md = convert_file_blocking(&f.to_string_lossy(), Some("ja")).unwrap();
             assert!(md.contains("# 題名") && md.contains("[次](https://a.example/p/r)") && md.contains("保存元: https://a.example/p/q"), "{name}: {md}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -1349,13 +1367,49 @@ mod tests {
 
     /// 上限を超えたファイルは、読み込まずに `too-large` で断る（スパースファイルなので、実際には書かない）。
     #[test]
+    fn the_table_size_cap_lets_exactly_the_cap_through_and_stops_one_byte_over() {
+        assert!(check_table_size(0).is_ok());
+        assert!(check_table_size(MAX_TABLE_BYTES - 1).is_ok());
+        assert!(check_table_size(MAX_TABLE_BYTES).is_ok());
+        assert_eq!(check_table_size(MAX_TABLE_BYTES + 1).unwrap_err(), TOO_LARGE);
+        // ちょうど上限のファイルは、大きさの検査を通り抜けて、読む段階へ進む（too-large にならない）。
+        let dir = std::env::temp_dir().join(format!("mrdown-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("exact.json");
+        std::fs::File::create(&f).unwrap().set_len(MAX_TABLE_BYTES).unwrap();
+        let r = convert_file_blocking(&f.to_string_lossy(), None);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_ne!(r.err().as_deref(), Some(TOO_LARGE));
+    }
+
+    // 取得の入口（Tauri のコマンド）を通して、拒否の理由が、画面が読む文字列のまま届く。
+    #[test]
+    fn fetch_page_command_refuses_private_and_bad_urls_with_the_reasons_the_screen_reads() {
+        let run = |u: &str| tauri::async_runtime::block_on(fetch_page(u.to_string(), Some("ja".into())));
+        assert_eq!(run("http://127.0.0.1/").unwrap_err(), "blocked-address");
+        assert_eq!(run("http://[::1]:9/").unwrap_err(), "blocked-address");
+        assert_eq!(run("file:///etc/passwd").unwrap_err(), "bad-url");
+        assert_eq!(run("not a url").unwrap_err(), "bad-url");
+    }
+
+    #[test]
+    fn the_paste_commands_run_off_the_main_thread_and_return_the_same_results() {
+        let md = tauri::async_runtime::block_on(paste_html_to_markdown("<p>本文 <b>太</b></p>".into())).unwrap();
+        assert_eq!(md, "本文 **太**");
+        let md = tauri::async_runtime::block_on(paste_html_source_to_markdown("<html><body><p>本文</p></body></html>".into())).unwrap();
+        assert!(md.contains("本文"), "{md}");
+        let t = tauri::async_runtime::block_on(table_from_text("a\tb\n1\t2\n".into(), Some("ja".into()))).unwrap();
+        assert!(t.contains("| a | b |"), "{t}");
+    }
+
+    #[test]
     fn convert_file_refuses_a_table_file_over_the_size_cap_without_reading_it() {
         let dir = scratch("convert-large");
         std::fs::create_dir_all(&dir).unwrap();
         let big = dir.join("big.csv");
         let f = std::fs::File::create(&big).unwrap();
         f.set_len(MAX_TABLE_BYTES + 1).unwrap();
-        assert_eq!(convert_file(big.to_string_lossy().into_owned(), None).unwrap_err(), TOO_LARGE);
+        assert_eq!(convert_file_blocking(&big.to_string_lossy(), None).unwrap_err(), TOO_LARGE);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

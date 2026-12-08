@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  pasteRoute,
+  convertForPaste,
   toggleWrap,
   toggleLinePrefix,
   insertLink,
@@ -747,5 +749,42 @@ describe('insideCodeFence', () => {
     expect(insideCodeFence('```\nunclosed', 12)).toBe(true);
     // 行の途中の ``` は囲みではない
     expect(insideCodeFence('a ``` b\nc', 9)).toBe(false);
+  });
+});
+
+describe('pasteRoute', () => {
+  const SRC = '<!DOCTYPE html>\n<html><head><title>t</title></head><body><p>x</p></body></html>';
+  const RICH = '<table><tr><td>a</td></tr></table>';
+  const base = { enabled: true, plainKey: false, text: '', html: '', inCodeFence: false };
+  it('goes source → rich → default, in that order', () => {
+    expect(pasteRoute({ ...base, text: SRC, html: RICH })).toBe('source');
+    expect(pasteRoute({ ...base, text: 'x', html: RICH })).toBe('rich');
+    expect(pasteRoute({ ...base, text: 'x', html: '<span>x</span>' })).toBe('default');
+    expect(pasteRoute(base)).toBe('default');
+  });
+  it('never converts when the setting is off or ⌘⇧V was just pressed', () => {
+    expect(pasteRoute({ ...base, enabled: false, text: SRC, html: RICH })).toBe('default');
+    expect(pasteRoute({ ...base, plainKey: true, text: SRC, html: RICH })).toBe('default');
+  });
+  it('leaves HTML source typed inside a code block alone, but still converts a rich copy', () => {
+    expect(pasteRoute({ ...base, inCodeFence: true, text: SRC })).toBe('default');
+    expect(pasteRoute({ ...base, inCodeFence: true, text: 'x', html: RICH })).toBe('rich');
+  });
+});
+
+describe('convertForPaste', () => {
+  it('returns the converted Markdown when the conversion works', async () => {
+    expect(await convertForPaste(async () => '**x**', 'x')).toEqual({ md: '**x**', converted: true });
+  });
+  it('falls back to the plain text when the conversion fails, so a paste is never lost', async () => {
+    expect(await convertForPaste(() => Promise.reject('fetch-failed:x'), 'そのままの文字')).toEqual({
+      md: 'そのままの文字',
+      converted: false,
+    });
+    expect(
+      await convertForPaste(() => {
+        throw new Error('boom');
+      }, 'p')
+    ).toEqual({ md: 'p', converted: false });
   });
 });

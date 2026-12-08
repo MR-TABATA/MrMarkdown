@@ -4,6 +4,23 @@
 
 import type { Key } from './i18n';
 
+// Rust のコマンド（`convert_file`・`table_from_text`）が返す理由は、定数の文字列そのもの。ファイル名や OS の
+// エラーに同じ語が入っていても拾わないよう、完全に一致したときだけ振り分ける。
+const isReason = (reason: string, code: string) => reason.trim() === code;
+
+/** ファイルを開く（取り込み）に失敗したときの、画面の文言。 */
+export function importErrorKey(reason: string): { key: Key; params?: Record<string, string> } {
+  if (isReason(reason, 'empty-conversion') || isReason(reason, 'no-body')) return { key: 'importEmpty' };
+  if (isReason(reason, 'not-a-table')) return { key: 'importNotTable' };
+  if (isReason(reason, 'too-large')) return { key: 'importTooLarge' };
+  return { key: 'openFailed', params: { e: reason } };
+}
+
+/** 「選択を表に」に失敗したときの、画面の文言。 */
+export function tableErrorKey(reason: string): Key {
+  return isReason(reason, 'already-a-table') ? 'textToTableAlready' : 'textToTableNone';
+}
+
 export type FetchError = { key: Key; params?: Record<string, string> };
 
 export function fetchErrorKey(reason: string): FetchError {
