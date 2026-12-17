@@ -1,4 +1,4 @@
-//! Web ページ（URL）を取得して Markdown にする。設計書: `~/Git/Spec/MrMarkdown/url-import/design.md`。
+//! Web ページ（URL）を取得して Markdown にする。設計書: `~/Git/Dock/spec/MrMarkdown/url-import/design.md`。
 //!
 //! - **本人が URL を入れたときだけ**取りに行く。Cookie・認可情報は送らない。User-Agent にアプリ名・版を入れない。
 //! - `http` / `https` だけ。**接続先の IP が公開アドレスでなければ断る**（`localhost`・私設・リンクローカル・CGNAT など）。
