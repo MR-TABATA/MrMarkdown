@@ -27,7 +27,7 @@ export function normalizeForSearch(s: string): string {
 const ASCII = /^[\x00-\x7f]*$/;
 
 let segmenter: Intl.Segmenter | null = null;
-function graphemes(s: string): Iterable<{ segment: string; index: number }> {
+export function graphemes(s: string): Iterable<{ segment: string; index: number }> {
   segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
   return segmenter.segment(s);
 }

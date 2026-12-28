@@ -198,7 +198,7 @@ export function extractFrontmatter(source: string): { frontmatter: string | null
   return { frontmatter: null, body: source };
 }
 
-const escapeHtml = (s: string) =>
+export const escapeHtml = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /**

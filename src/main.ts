@@ -113,12 +113,15 @@ import {
   stripFindHighlights,
   stripInteractive,
 } from './export';
+import { POST_BAR_KEY, postBarEnabled, postFenceExtension } from './post-intent';
+import { addPostBars, isSearchableText, labelPostCount, refreshPostBars, type PostBarHost } from './post-bar';
 
 // Markdown extensions, registered once. Footnotes (`[^1]`) render as a linked
 // section at the end; `$…$` / `$$…$$` become KaTeX. A malformed formula is left
 // as plain text rather than throwing and losing the rest of the document.
 marked.use(markedFootnote());
 marked.use(markedKatex({ throwOnError: false }));
+marked.use(postFenceExtension);
 // `> [!NOTE]` and friends. The label is read at render time, so a language
 // change shows on the next render.
 marked.use(
@@ -572,6 +575,16 @@ function addCopyButtons() {
   });
 }
 
+// Under each ```text block: the buttons that open an SNS compose screen with the
+// block as its text, and the character count for each. Posting stays manual.
+const postBarHost: PostBarHost = {
+  enabled: () => postBarEnabled(localStorage.getItem(POST_BAR_KEY)),
+  open: (url) => openUrl(url),
+  onError: (message) => {
+    statusPath.textContent = message;
+  },
+};
+
 // Task-list checkboxes render disabled; enable them and write a tick back into
 // the Markdown source. The nth checkbox maps to the nth task line (fenced code
 // and frontmatter are skipped on both sides), so no source positions are stored.
@@ -978,6 +991,7 @@ async function renderSource(source: string, filePath: string) {
   await renderMermaid();
   // After Mermaid, so a diagram's <pre> — now a <div> — gets no copy button.
   addCopyButtons();
+  addPostBars(output, postBarHost);
   // A re-render wipes the preview highlights; rebuild them if the find bar is
   // open in preview mode. (Source mode searches the editor, not this pane.)
   if (!findBar.hidden && !isEditing && findInput.value) runFind(true);
@@ -3385,6 +3399,14 @@ pasteHtmlToggle.addEventListener('change', () => {
   localStorage.setItem(PASTE_HTML_KEY, pasteHtmlToggle.checked ? '1' : '0');
 });
 
+// Off until asked for. Applied to the open preview at once, without a re-render.
+const postBarToggle = document.getElementById('post-bar-toggle') as HTMLInputElement;
+postBarToggle.checked = postBarEnabled(localStorage.getItem(POST_BAR_KEY));
+postBarToggle.addEventListener('change', () => {
+  localStorage.setItem(POST_BAR_KEY, postBarToggle.checked ? '1' : '0');
+  refreshPostBars(output, postBarHost);
+});
+
 const updateOnLaunch = document.getElementById('update-on-launch') as HTMLInputElement;
 updateOnLaunch.checked = launchCheckEnabled(localStorage.getItem(UPDATE_CHECK_KEY));
 updateOnLaunch.addEventListener('change', () => {
@@ -4878,6 +4900,7 @@ function applyI18n() {
   document.querySelectorAll<HTMLInputElement>('[data-i18n-placeholder]').forEach((el) => {
     el.placeholder = t(el.dataset.i18nPlaceholder as Key);
   });
+  output.querySelectorAll<HTMLElement>('.post-count').forEach(labelPostCount);
   renderFormatBar();
   editLabel.textContent = isEditing ? t('preview') : t('edit');
   updateStatus();
@@ -5835,7 +5858,8 @@ function blockOf(node: Node): Node {
 // can span inline tags but never silently merge across block boundaries.
 function buildPreviewHay(): { hay: string; segs: { node: Text; start: number }[] } {
   const walker = document.createTreeWalker(output, NodeFilter.SHOW_TEXT, {
-    acceptNode: (n) => (n.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
+    // The post bar is chrome, not part of the document being searched.
+    acceptNode: (n) => (isSearchableText(n) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
   });
   const segs: { node: Text; start: number }[] = [];
   let hay = '';

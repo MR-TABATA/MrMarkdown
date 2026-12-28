@@ -253,6 +253,7 @@
           <button class="settings-nav-item" data-tab="templates" role="tab" data-i18n="navTemplates">テンプレート</button>
           <button class="settings-nav-item" data-tab="lang" role="tab" data-i18n="navLang">言語</button>
           <button class="settings-nav-item" data-tab="paste" role="tab" data-i18n="navPaste">貼り付け</button>
+          <button class="settings-nav-item" data-tab="post" role="tab" data-i18n="navPost">SNS 投稿</button>
           <button class="settings-nav-item" data-tab="updates" role="tab" data-i18n="navUpdates">更新</button>
           <button class="settings-nav-item" data-tab="licenses" role="tab" data-i18n="navLicenses">ライセンス</button>
         </nav>
@@ -305,6 +306,11 @@
             <div class="settings-section-title" data-i18n="pasteSection">貼り付け</div>
             <label class="settings-check"><input type="checkbox" id="paste-html"> <span data-i18n="pasteHtml">Web ページ・Word・Excel などからのコピーを、Markdown にして貼る</span></label>
             <p class="settings-note" data-i18n="pasteNote">見出し・リスト・表・リンク・強調などを含むコピーだけを変換します。エディタやターミナルからのコピーは、そのまま貼ります。オフにすると、いつも文字だけを貼ります。変換はこのパソコンの中で行い、どこにも送りません。</p>
+          </section>
+          <section class="settings-pane" data-pane="post" role="tabpanel">
+            <div class="settings-section-title" data-i18n="postSection">SNS 投稿</div>
+            <label class="settings-check"><input type="checkbox" id="post-bar-toggle"> <span data-i18n="postBarLabel">text のコードブロックに、X・Threads の投稿画面を開くボタンと字数を出す</span></label>
+            <p class="settings-note" data-i18n="postBarNote">ボタンを押すと、本文を入れた投稿画面がブラウザで開きます。投稿はしません。```text x と書くと X だけ、```text threads と書くと Threads だけになります。</p>
           </section>
           <section class="settings-pane" data-pane="updates" role="tabpanel">
             <div class="settings-section-title" data-i18n="updatesSection">更新</div>
