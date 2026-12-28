@@ -85,6 +85,7 @@ The default is one column. When checking Markdown written by an AI, one readable
 - Create a new document (`⌘N`) and save it anywhere via a save dialog; an untitled doc's first `#` heading is offered as the file name.
 - Delete the current file to the system Trash (`⌘⌫` or the trash button), with a confirmation — recoverable from the Trash if it was a mistake.
 - Never lose unsaved work: in-progress edits (and untitled documents that were never written to disk) are continuously kept as drafts and restored on next launch, so a quit or crash won't discard what you were writing.
+- **Open the compose screen from a draft**: turn on Settings ▸ **Social posts** (off by default) and `text` code blocks get “Open in X” and “Open in Threads” buttons with character counts. A button opens the compose screen in your browser with the block filled in; **nothing is posted**. Colours show fewer than 10 characters left, or an overrun. On X, Japanese drafts are counted against 140 and English ones against 280. ` ```text x ` gives X only, ` ```text threads ` Threads only. Attach images on the compose screen.
 
 ### Finding things
 
